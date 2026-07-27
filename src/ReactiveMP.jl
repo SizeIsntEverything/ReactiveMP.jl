@@ -22,6 +22,8 @@ include("helpers/algebra/standard_basis_vector.jl")
 
 include("constraints/form.jl")
 
+include("backends/backend.jl")
+
 include("callbacks.jl")
 include("postprocessors.jl")
 include("variable.jl")
@@ -30,6 +32,12 @@ include("annotations/logscale.jl")
 include("annotations/input_arguments.jl")
 include("message.jl")
 include("marginal.jl")
+include("backends/rocket.jl")
+include("backends/static/status.jl")
+include("backends/static/program.jl")
+include("backends/static/gates.jl")
+include("backends/static/build.jl")
+include("backends/static/schedule.jl")
 
 """
     to_marginal(any)

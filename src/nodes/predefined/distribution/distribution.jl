@@ -48,8 +48,8 @@ function activate!(
         factornode,
         options,
     )
-    stream_of_outbound_messages = of(
-        Message(factornode.distribution, true, false)
+    stream_of_outbound_messages = stream_of(
+        getbackend(factornode), Message(factornode.distribution, true, false)
     )
     set_stream_of_outbound_messages!(
         getinterface(factornode, 1), stream_of_outbound_messages
@@ -66,16 +66,20 @@ function score(
     stream_postprocessors,
 ) where {T <: CountingReal}
     # `FactorBoundFreeEnergy` here is simply equal to `kldivergence` between the marginal and the outbound message
-    stream_of_scores =
+    backend = getbackend(node)
+    stream_of_scores = skip_initial(
+        backend,
         get_stream_of_marginals(
             first(get_node_local_marginals(getlocalclusters(node)))
-        ) |> skip_initial()
-    stream_of_scores =
-        stream_of_scores |> map(
-            T,
-            (marginal) ->
-                convert(T, score(KLDivergence(), marginal, node.distribution)),
-        )
+        ),
+    )
+    stream_of_scores = stream_map(
+        backend,
+        stream_of_scores,
+        T,
+        (marginal) ->
+            convert(T, score(KLDivergence(), marginal, node.distribution)),
+    )
     stream_of_scores = postprocess_stream_of_scores(
         stream_postprocessors, stream_of_scores
     )

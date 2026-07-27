@@ -10,26 +10,34 @@ from connected factor nodes and maintain a marginal belief. Use [`randomvar`](@r
 
 See also: [`ReactiveMP.ConstVariable`](@ref), [`ReactiveMP.DataVariable`](@ref)
 """
-mutable struct RandomVariable <: AbstractVariable
-    input_messages  :: Vector{MessageObservable{AbstractMessage}}
-    output_messages :: Vector{MessageObservable{Message}}
-    marginal        :: MarginalObservable
+mutable struct RandomVariable{B, I, O, M} <: AbstractVariable
+    backend         :: B
+    input_messages  :: Vector{I}
+    output_messages :: Vector{O}
+    marginal        :: M
     label           :: Any
 end
 
 """
-    randomvar(; label = nothing)
+    randomvar(; label = nothing, backend = ReactiveMP.default_backend())
 
 Creates a new [`ReactiveMP.RandomVariable`](@ref) with an optional `label` for identification.
+
+The `backend` selects the execution substrate for every stream this variable owns; see
+[`ReactiveMP.AbstractInferenceBackend`](@ref). All variables and nodes of one graph must
+share the same backend.
 """
-function randomvar(; label = nothing)
+function randomvar(; label = nothing, backend = default_backend())
     return RandomVariable(
-        Vector{MessageObservable{AbstractMessage}}(),
-        Vector{MessageObservable{Message}}(),
-        MarginalObservable(),
+        backend,
+        Vector{message_stream_type(backend, AbstractMessage)}(),
+        Vector{message_stream_type(backend, Message)}(),
+        marginal_stream(backend),
         label,
     )
 end
+
+getbackend(randomvar::RandomVariable) = randomvar.backend
 
 """
     ReactiveMP.degree(randomvar::RandomVariable)
@@ -50,13 +58,14 @@ get_stream_of_marginals(randomvar::RandomVariable) = randomvar.marginal
 get_stream_of_predictions(randomvar::RandomVariable) = randomvar.marginal
 
 set_stream_of_marginals!(randomvar::RandomVariable, stream) =
-    connect!(randomvar.marginal, stream)
+    connect_stream!(getbackend(randomvar), randomvar.marginal, stream)
 set_stream_of_predictions!(randomvar::RandomVariable, stream) = error(
     "It is not possible to set a stream of predictions for `RandomVariable`"
 )
 
 function create_new_stream_of_inbound_messages!(randomvar::RandomVariable)
-    new_stream_of_inbound_messages = MessageObservable(AbstractMessage)
+    new_stream_of_inbound_messages =
+        message_stream(getbackend(randomvar), AbstractMessage)
     push!(randomvar.input_messages, new_stream_of_inbound_messages)
     return new_stream_of_inbound_messages, length(randomvar.input_messages)
 end
@@ -107,16 +116,18 @@ See also: [`ReactiveMP.RandomVariableActivationOptions`](@ref), [`ReactiveMP.act
 function activate!(
     randomvar::RandomVariable, options::RandomVariableActivationOptions
 )
+    backend = getbackend(randomvar)
     d = length(randomvar.input_messages)
     outputmsgs = randomvar.output_messages
     resize!(outputmsgs, d)
 
     @inbounds for i in 1:d
-        outputmsgs[i] = MessageObservable(Message)
+        outputmsgs[i] = message_stream(backend, Message)
     end
 
     if length(randomvar.input_messages) > 1
         chain = EqualityChain(
+            backend,
             randomvar.input_messages,
             options.stream_postprocessor,
             (messages) -> compute_product_of_messages(
@@ -129,7 +140,7 @@ function activate!(
     elseif length(randomvar.input_messages) == 1
         # If the number of input message is equal to `1`,
         # than the output message is not producing any value
-        connect!(outputmsgs[1], never(Message))
+        connect_stream!(backend, outputmsgs[1], stream_never(backend, Message))
     else
         throw(
             ArgumentError(
@@ -138,7 +149,8 @@ function activate!(
         )
     end
 
-    stream_of_marginals = collectLatest(
+    stream_of_marginals = collect_latest(
+        backend,
         AbstractMessage,
         Marginal,
         randomvar.input_messages,
@@ -192,13 +204,13 @@ end
 # Reset consumption of the combination of inbound messages if the result of the computations is `is_initial`
 # This is a helper function for the `EqualityChain` structure, but also for the marginals computation (both single and joint)
 function reset_vstatus(wrapper, value)
-    # We need to reset the internal Rocket.jl `vstatus` buffer from the `wrapper` if the result of the computation is `is_initial`
-    # The `wrapper` here is the internal structure for `collectLatest` and `combineLatestUpdates` functions
+    # We need to reset the freshness of the gate's inputs if the result of the computation is `is_initial`
+    # The `wrapper` here is the gate structure behind `collect_latest` and `combine_latest_updates`
     # The logic here is that if the result of the computation is `is_initial` we should reuse the arguments for the next computation
     # This may happen, when we initialize messages on the graph, which in turn also initializes marginals (implicitly)
     # if this happens, the inference cannot proceed further, since the initial messages have been consumed
     # This also prevents weird FE behaviour, when it "maximizes" the FE value, but converges to a minimum value
     if is_initial(value)
-        Rocket.fill_vstatus!(wrapper, true)
+        reset_freshness!(wrapper)
     end
 end

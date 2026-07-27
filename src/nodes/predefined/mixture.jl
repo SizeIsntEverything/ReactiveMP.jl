@@ -174,9 +174,10 @@ function functional_dependencies(
 end
 
 function collect_latest_messages(
+    backend,
     ::MixtureNodeFunctionalDependencies,
     factornode::MixtureNode{N},
-    messages::Tuple{NodeInterface, NTuple{N, IndexedNodeInterface}},
+    messages::Tuple{<:NodeInterface, NTuple{N, <:IndexedNodeInterface}},
 ) where {N}
     output_or_switch_interface = messages[1]
     inputsinterfaces = messages[2]
@@ -184,11 +185,14 @@ function collect_latest_messages(
     msgs_names = Val{(
         name(output_or_switch_interface), name(inputsinterfaces[1])
     )}()
-    msgs_observable =
-        combineLatest(
+    msgs_observable = stream_map_to(
+        backend,
+        combine_latest(
+            backend,
             (
                 get_stream_of_inbound_messages(output_or_switch_interface),
-                combineLatest(
+                combine_latest(
+                    backend,
                     map(
                         (input) -> get_stream_of_inbound_messages(input),
                         inputsinterfaces,
@@ -197,7 +201,8 @@ function collect_latest_messages(
                 ),
             ),
             PushNew(),
-        ) |> map_to((
+        ),
+        (
             get_stream_of_inbound_messages(output_or_switch_interface),
             ManyOf(
                 map(
@@ -205,24 +210,29 @@ function collect_latest_messages(
                     inputsinterfaces,
                 ),
             ),
-        ))
+        ),
+    )
     return msgs_names, msgs_observable
 end
 
 function collect_latest_messages(
+    backend,
     ::RequireMarginalFunctionalDependencies,
     factornode::MixtureNode{N},
-    messages::Tuple{NodeInterface, NTuple{N, IndexedNodeInterface}},
+    messages::Tuple{<:NodeInterface, NTuple{N, <:IndexedNodeInterface}},
 ) where {N}
     switchinterface  = messages[1]
     inputsinterfaces = messages[2]
 
     msgs_names = Val{(name(switchinterface), name(inputsinterfaces[1]))}()
-    msgs_observable =
-        combineLatest(
+    msgs_observable = stream_map_to(
+        backend,
+        combine_latest(
+            backend,
             (
                 get_stream_of_inbound_messages(switchinterface),
-                combineLatest(
+                combine_latest(
+                    backend,
                     map(
                         (input) -> get_stream_of_inbound_messages(input),
                         inputsinterfaces,
@@ -231,7 +241,8 @@ function collect_latest_messages(
                 ),
             ),
             PushNew(),
-        ) |> map_to((
+        ),
+        (
             get_stream_of_inbound_messages(switchinterface),
             ManyOf(
                 map(
@@ -239,67 +250,76 @@ function collect_latest_messages(
                     inputsinterfaces,
                 ),
             ),
-        ))
+        ),
+    )
     return msgs_names, msgs_observable
 end
 
 function collect_latest_messages(
+    backend,
     ::RequireMarginalFunctionalDependencies,
     ::MixtureNode{N},
-    messages::Tuple{NTuple{N, IndexedNodeInterface}},
+    messages::Tuple{NTuple{N, <:IndexedNodeInterface}},
 ) where {N}
     inputsinterfaces = messages[1]
 
     msgs_names = Val{(name(inputsinterfaces[1]),)}()
-    msgs_observable =
-        combineLatest(
+    msgs_observable = stream_map_to(
+        backend,
+        combine_latest(
+            backend,
             map(
                 (input) -> get_stream_of_inbound_messages(input),
                 inputsinterfaces,
             ),
             PushNew(),
-        ) |> map_to((
+        ),
+        (
             ManyOf(
                 map(
                     (input) -> get_stream_of_inbound_messages(input),
                     inputsinterfaces,
                 ),
             ),
-        ))
+        ),
+    )
     return msgs_names, msgs_observable
 end
 
 function collect_latest_messages(
+    backend,
     ::RequireMarginalFunctionalDependencies,
     factornode::MixtureNode{N},
-    messages::Tuple{NodeInterface},
+    messages::Tuple{<:NodeInterface},
 ) where {N}
     outputinterface = messages[1]
 
     msgs_names = Val{(name(outputinterface),)}()
-    msgs_observable = combineLatestUpdates(
-        (get_stream_of_inbound_messages(outputinterface),), PushNew()
+    msgs_observable = combine_latest_updates(
+        backend, (get_stream_of_inbound_messages(outputinterface),), PushNew()
     )
     return msgs_names, msgs_observable
 end
 
 function collect_latest_marginals(
+    backend,
     ::MixtureNodeFunctionalDependencies,
     factornode::MixtureNode{N},
     marginal_dependencies::Tuple{},
 ) where {N}
-    return nothing, of(nothing)
+    return nothing, stream_of(backend, nothing)
 end
 
 function collect_latest_marginals(
+    backend,
     ::RequireMarginalFunctionalDependencies,
     factornode::MixtureNode{N},
-    marginals::Tuple{NodeInterface},
+    marginals::Tuple{<:NodeInterface},
 ) where {N}
     switchinterface = marginals[1]
 
     marginal_names       = Val{(name(switchinterface),)}()
-    marginals_observable = combineLatestUpdates((get_stream_of_marginals(getvariable(switchinterface)),), PushNew())
+    marginals_observable = combine_latest_updates(backend, (get_stream_of_marginals(getvariable(switchinterface)),), PushNew())
 
     return marginal_names, marginals_observable
 end

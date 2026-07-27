@@ -637,8 +637,8 @@ function as_message(message::DeferredMessage, cache::Nothing)::Message
     return as_message(
         message,
         cache,
-        getrecent(message.messages),
-        getrecent(message.marginals),
+        stream_getrecent(message.messages),
+        stream_getrecent(message.marginals),
     )
 end
 

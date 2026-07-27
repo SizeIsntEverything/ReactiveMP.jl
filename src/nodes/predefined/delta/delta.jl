@@ -238,7 +238,11 @@ end
 # For datavar we get the latest value from the data stream
 __unpack_latest_static(_, constvar::ConstVariable) = getconst(constvar)
 __unpack_latest_static(_, datavar::DataVariable) = BayesBase.getpointmass(
-    getdata(Rocket.getrecent(get_stream_of_outbound_messages(datavar, 1)))
+    getdata(
+        stream_getrecent(
+            getbackend(datavar), get_stream_of_outbound_messages(datavar, 1)
+        ),
+    )
 )
 
 # By default all `meta` objects fallback to the `DeltaFnDefaultRuleLayout`
@@ -359,14 +363,16 @@ function score(
     stream_postprocessors,
 ) where {T <: CountingReal}
 
+    backend = getbackend(node)
+
     # TODO (make a function for `node.localmarginals.marginals[2]`)
-    qinsmarginal =
-        get_stream_of_marginals(node.localmarginals.marginals[2]) |>
-        skip_initial()
+    qinsmarginal = skip_initial(
+        backend, get_stream_of_marginals(node.localmarginals.marginals[2])
+    )
 
     mapping = (marginal) -> convert(T, -score(DifferentialEntropy(), marginal))
 
-    stream_of_scores = qinsmarginal |> map(T, mapping)
+    stream_of_scores = stream_map(backend, qinsmarginal, T, mapping)
     stream_of_scores = postprocess_stream_of_scores(
         stream_postprocessors, stream_of_scores
     )

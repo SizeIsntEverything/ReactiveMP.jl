@@ -354,12 +354,13 @@ end
         )
 
         # collect_latest_messages with empty tuple
-        val, obs = collect_latest_messages(deps, node, ())
+        val, obs = collect_latest_messages(RocketBackend(), deps, node, ())
         @test val === nothing
         @test obs !== nothing
 
         # collect_latest_marginals with full (out, means, precs)
         marg_names, marg_obs = collect_latest_marginals(
+            RocketBackend(),
             deps, node, (node.out, node.means, node.precs)
         )
         @test marg_names isa Val
@@ -367,6 +368,7 @@ end
 
         # collect_latest_marginals with (out, switch, var)
         marg_names, marg_obs = collect_latest_marginals(
+            RocketBackend(),
             deps, node, (node.out, node.switch, node.means[1])
         )
         @test marg_names isa Val

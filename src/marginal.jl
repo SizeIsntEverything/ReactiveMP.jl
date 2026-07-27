@@ -161,9 +161,18 @@ as_marginal(marginal::Marginal) = marginal
 
 dropproxytype(::Type{<:Marginal{T}}) where {T} = T
 
+# Operator forms, kept because downstream packages pipe with them (`|> skip_initial()`).
 skip_initial() = filter(v -> !is_initial(v))
 skip_clamped() = filter(v -> !is_clamped(v))
 skip_clamped_and_initial() = filter(v -> !is_initial(v) && !is_clamped(v))
+
+# Backend-parameterized forms, used inside ReactiveMP so the filters work on any backend.
+skip_initial(backend, stream) =
+    stream_filter(backend, stream, v -> !is_initial(v))
+skip_clamped(backend, stream) =
+    stream_filter(backend, stream, v -> !is_clamped(v))
+skip_clamped_and_initial(backend, stream) =
+    stream_filter(backend, stream, v -> !is_initial(v) && !is_clamped(v))
 
 ## Marginal observable
 
@@ -254,8 +263,8 @@ function MarginalMapping(
 end
 
 function (mapping::MarginalMapping)(dependencies)
-    messages  = getrecent(dependencies[1])
-    marginals = getrecent(dependencies[2])
+    messages  = stream_getrecent(dependencies[1])
+    marginals = stream_getrecent(dependencies[2])
 
     # Marginal is clamped if all of the inputs are clamped
     is_marginal_clamped =

@@ -28,12 +28,19 @@ function with_statics(
 ) where {T}
     # We wait for the statics to be available, but ignore their actual values 
     # They are being injected indirectly with the `fix` function upon node creation
+    backend = getbackend(factornode)
     statics = map(
         static -> get_stream_of_outbound_messages(static, 1),
         FixedArguments.value.(factornode.statics),
     )
-    return combineLatest((stream, combineLatest(statics, PushNew()))) |>
-           map(eltype(T), first)
+    return stream_map(
+        backend,
+        combine_latest(
+            backend, (stream, combine_latest(backend, statics, PushNew()))
+        ),
+        eltype(T),
+        first,
+    )
 end
 
 function with_statics(
@@ -58,7 +65,9 @@ function deltafn_apply_layout(
         localmarginal = factornode.localmarginals.marginals[1]
         # We simply subscribe on the marginal of the connected variable on `out` edge
         set_stream_of_marginals!(
-            localmarginal, get_stream_of_marginals(getvariable(out))
+            getbackend(factornode),
+            localmarginal,
+            get_stream_of_marginals(getvariable(out)),
         )
     end
 end
@@ -78,25 +87,26 @@ function deltafn_apply_layout(
         ins = factornode.ins,
         localmarginal = factornode.localmarginals.marginals[2]
 
-        cmarginal = MarginalObservable()
-        set_stream_of_marginals!(localmarginal, cmarginal)
+        backend   = getbackend(factornode)
+        cmarginal = marginal_stream(backend)
+        set_stream_of_marginals!(backend, localmarginal, cmarginal)
 
         # By default to compute `q_ins` we need messages both from `:out` and `:ins`
         msgs_names      = Val{(:out, :ins)}()
-        msgs_observable = combineLatestUpdates((get_stream_of_inbound_messages(out), combineLatestMessagesInUpdates(ins)), PushNew())
+        msgs_observable = combine_latest_updates(backend, (get_stream_of_inbound_messages(out), combineLatestMessagesInUpdates(backend, ins)), PushNew())
 
         # By default, we should not need any local marginals
         marginal_names       = nothing
-        marginals_observable = of(nothing)
+        marginals_observable = stream_of(backend, nothing)
 
         fform = functionalform(factornode)
         vtag  = Val{:ins}()
 
         mapping     = MarginalMapping(fform, vtag, msgs_names, marginal_names, meta, factornode)
-        marginalout = combineLatestUpdates((with_statics(factornode, msgs_observable), with_statics(factornode, marginals_observable)), PushNew(), Marginal, mapping, reset_vstatus)
+        marginalout = combine_latest_updates(backend, (with_statics(factornode, msgs_observable), with_statics(factornode, marginals_observable)), PushNew(), Marginal, mapping, reset_vstatus)
         marginalout = postprocess_stream_of_marginals(stream_postprocessors, marginalout)
 
-        connect!(cmarginal, marginalout)
+        connect_stream!(backend, cmarginal, marginalout)
     end
 end
 
@@ -113,20 +123,22 @@ function deltafn_apply_layout(
 )
     let out = factornode.out, ins = factornode.ins
 
+        backend = getbackend(factornode)
+
         # By default we simply request all inbound messages from `ins` edges
         msgs_names      = Val{(:ins,)}()
-        msgs_observable = combineLatestUpdates((combineLatestMessagesInUpdates(ins),), PushNew())
+        msgs_observable = combine_latest_updates(backend, (combineLatestMessagesInUpdates(backend, ins),), PushNew())
 
         # By default we don't need any marginals
         marginal_names       = nothing
-        marginals_observable = of(nothing)
+        marginals_observable = stream_of(backend, nothing)
 
         fform       = functionalform(factornode)
         vtag        = Val{:out}()
         vconstraint = Marginalisation()
 
-        stream_of_outbound_messages = combineLatest(
-            (msgs_observable, marginals_observable), PushNew()
+        stream_of_outbound_messages = combine_latest(
+            backend, (msgs_observable, marginals_observable), PushNew()
         )
 
         mapping =
@@ -150,8 +162,9 @@ function deltafn_apply_layout(
         stream_of_outbound_messages = with_statics(
             factornode, stream_of_outbound_messages
         )
-        stream_of_outbound_messages =
-            stream_of_outbound_messages |> map(AbstractMessage, mapping)
+        stream_of_outbound_messages = stream_map(
+            backend, stream_of_outbound_messages, AbstractMessage, mapping
+        )
         stream_of_outbound_messages = postprocess_stream_of_outbound_messages(
             stream_postprocessors, stream_of_outbound_messages
         )
@@ -172,19 +185,20 @@ function deltafn_apply_layout(
 )
 
     # For each outbound message from `in_k` edge we need an inbound message on this edge and a joint marginal over `:ins` edges
+    backend = getbackend(factornode)
     foreach(factornode.ins) do interface
         msgs_names      = Val{(:in,)}()
-        msgs_observable = combineLatestUpdates((get_stream_of_inbound_messages(interface),), PushNew())
+        msgs_observable = combine_latest_updates(backend, (get_stream_of_inbound_messages(interface),), PushNew())
 
         marginal_names       = Val{(:ins,)}()
-        marginals_observable = combineLatestUpdates((get_stream_of_marginals(factornode.localmarginals.marginals[2]),), PushNew())
+        marginals_observable = combine_latest_updates(backend, (get_stream_of_marginals(factornode.localmarginals.marginals[2]),), PushNew())
 
         fform       = functionalform(factornode)
         vtag        = tag(interface)
         vconstraint = Marginalisation()
 
-        stream_of_outbound_messages = combineLatest(
-            (msgs_observable, marginals_observable), PushNew()
+        stream_of_outbound_messages = combine_latest(
+            backend, (msgs_observable, marginals_observable), PushNew()
         )
 
         mapping =
@@ -208,8 +222,9 @@ function deltafn_apply_layout(
         stream_of_outbound_messages = with_statics(
             factornode, stream_of_outbound_messages
         )
-        stream_of_outbound_messages =
-            stream_of_outbound_messages |> map(AbstractMessage, mapping)
+        stream_of_outbound_messages = stream_map(
+            backend, stream_of_outbound_messages, AbstractMessage, mapping
+        )
         stream_of_outbound_messages = postprocess_stream_of_outbound_messages(
             stream_postprocessors, stream_of_outbound_messages
         )
@@ -312,6 +327,7 @@ function deltafn_apply_layout(
     callbacks,
 ) where {F}
     N = length(factornode.ins)
+    backend = getbackend(factornode)
 
     # For each outbound message from `in_k` edge we need an inbound messages from all OTHER! `in_*` edges and inbound message on `m_out`
     foreach(enumerate(factornode.ins)) do (index, interface)
@@ -319,25 +335,25 @@ function deltafn_apply_layout(
         # If we have only one `interface` we replace it with nothing
         # In other cases we remove the current index from the list of interfaces
         msgs_ins_stream = if N === 1 # `N` should be known at compile-time here so this `if` branch must be compiled out
-            of(Message(nothing, true, true))
+            stream_of(backend, Message(nothing, true, true))
         else
             combineLatestMessagesInUpdates(
-                TupleTools.deleteat(factornode.ins, index)
+                backend, TupleTools.deleteat(factornode.ins, index)
             )
         end
 
         msgs_names      = Val{(:out, :ins)}()
-        msgs_observable = combineLatestUpdates((get_stream_of_inbound_messages(factornode.out), msgs_ins_stream), PushNew())
+        msgs_observable = combine_latest_updates(backend, (get_stream_of_inbound_messages(factornode.out), msgs_ins_stream), PushNew())
 
         marginal_names       = nothing
-        marginals_observable = of(nothing)
+        marginals_observable = stream_of(backend, nothing)
 
         fform       = functionalform(factornode)
         vtag        = tag(interface)
         vconstraint = Marginalisation()
 
-        stream_of_outbound_messages = combineLatest(
-            (msgs_observable, marginals_observable), PushNew()
+        stream_of_outbound_messages = combine_latest(
+            backend, (msgs_observable, marginals_observable), PushNew()
         )
 
         mapping =
@@ -361,8 +377,9 @@ function deltafn_apply_layout(
         stream_of_outbound_messages = with_statics(
             factornode, stream_of_outbound_messages
         )
-        stream_of_outbound_messages =
-            stream_of_outbound_messages |> map(AbstractMessage, mapping)
+        stream_of_outbound_messages = stream_map(
+            backend, stream_of_outbound_messages, AbstractMessage, mapping
+        )
         stream_of_outbound_messages = postprocess_stream_of_outbound_messages(
             stream_postprocessors, stream_of_outbound_messages
         )

@@ -152,6 +152,7 @@ end
 
         # First overload: (out, as, bs)
         marg_names, marg_obs = collect_latest_marginals(
+            RocketBackend(),
             deps, node, (node.out, node.as, node.bs)
         )
         @test marg_names isa Val
@@ -159,6 +160,7 @@ end
 
         # Second overload: (out, switch, var)
         marg_names, marg_obs = collect_latest_marginals(
+            RocketBackend(),
             deps, node, (node.out, node.switch, node.as[1])
         )
         @test marg_names isa Val
@@ -347,7 +349,7 @@ end
     )
 
     deps = GammaMixtureNodeFunctionalDependencies()
-    val, obs = collect_latest_messages(deps, node, ())
+    val, obs = collect_latest_messages(RocketBackend(), deps, node, ())
     @test val === nothing
     @test obs !== nothing
 end

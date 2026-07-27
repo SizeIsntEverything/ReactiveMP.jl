@@ -134,12 +134,12 @@
         deps1 = MixtureNodeFunctionalDependencies()
         deps2 = RequireMarginalFunctionalDependencies()
 
-        val1, obs1 = collect_latest_marginals(deps1, node, ())
+        val1, obs1 = collect_latest_marginals(RocketBackend(), deps1, node, ())
         @test val1 === nothing
         @test obs1 !== nothing
 
         switchiface = NodeInterface(:switch, randomvar())
-        val2, obs2 = collect_latest_marginals(deps2, node, (switchiface,))
+        val2, obs2 = collect_latest_marginals(RocketBackend(), deps2, node, (switchiface,))
         @test val2 isa Val
         @test obs2 !== nothing
     end

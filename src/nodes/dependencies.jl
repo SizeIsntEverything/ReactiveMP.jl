@@ -3,30 +3,40 @@ export DefaultFunctionalDependencies,
     RequireMarginalFunctionalDependencies,
     RequireEverythingFunctionalDependencies
 
-collect_latest_messages(dependencies, factornode, collection) =
+collect_latest_messages(backend, dependencies, factornode, collection) =
     __collect_latest_updates(
-        get_stream_of_inbound_messages, nothing, collection
+        backend, get_stream_of_inbound_messages, nothing, collection
     )
-collect_latest_marginals(dependencies, factornode, collection) =
+collect_latest_marginals(backend, dependencies, factornode, collection) =
     __collect_latest_updates(
-        get_stream_of_marginals, __reset_vstatus_of_sources, collection
+        backend,
+        get_stream_of_marginals,
+        __reset_vstatus_of_sources,
+        collection,
     )
 
-function __collect_latest_updates(f::F, callback::C, collection) where {F, C}
-    return __collect_latest_updates(f, callback, Tuple(collection))
+function __collect_latest_updates(
+    backend, f::F, callback::C, collection
+) where {F, C}
+    return __collect_latest_updates(backend, f, callback, Tuple(collection))
 end
 
 function __collect_latest_updates(
-    f::F, callback::C, collection::Tuple
+    backend, f::F, callback::C, collection::Tuple
 ) where {F, C}
     return if isempty(collection)
-        (nothing, of(nothing))
+        (nothing, stream_of(backend, nothing))
     else
         streams = map(f, collection)
         (
             Val{map(name, collection)}(),
-            combineLatestUpdates(
-                streams, PushNew(), typeof(streams), identity, callback
+            combine_latest_updates(
+                backend,
+                streams,
+                PushNew(),
+                typeof(streams),
+                identity,
+                callback,
             ),
         )
     end
@@ -41,9 +51,9 @@ end
 # `is_initial`), which changes free-energy trajectories and breaks strict FE-monotonicity
 # guarantees downstream. Marginal dependencies alone are sufficient to resolve the deadlock.
 function __reset_vstatus_of_sources(wrapper, sources)
-    values = map(getrecent, sources)
+    values = stream_getrecent(sources)
     if is_initial(values)
-        Rocket.fill_vstatus!(wrapper, true)
+        reset_freshness!(wrapper)
     end
 end
 
@@ -63,6 +73,7 @@ function activate!(dependencies::FunctionalDependencies, factornode, options)
     fform                = functionalform(factornode)
     meta                 = collect_meta(fform, getmetadata(options))
     stream_postprocessor = getpostprocessor(options)
+    backend              = getbackend(factornode)
 
     foreach(enumerate(getinterfaces(factornode))) do (iindex, interface)
         if israndom(interface) || isdata(interface)
@@ -70,18 +81,14 @@ function activate!(dependencies::FunctionalDependencies, factornode, options)
                 dependencies, factornode, interface, iindex
             ) do message_dependencies, marginal_dependencies
                 messagestag, messages = collect_latest_messages(
-                    dependencies, factornode, message_dependencies
+                    backend, dependencies, factornode, message_dependencies
                 )
                 marginalstag, marginals = collect_latest_marginals(
-                    dependencies, factornode, marginal_dependencies
+                    backend, dependencies, factornode, marginal_dependencies
                 )
 
                 vtag        = tag(interface)
                 vconstraint = Marginalisation()
-
-                stream_of_outbound_messages = combineLatest(
-                    (messages, marginals), PushNew()
-                )
 
                 mapping =
                     let messagemap = MessageMapping(
@@ -101,8 +108,14 @@ function activate!(dependencies::FunctionalDependencies, factornode, options)
                         )
                     end
 
-                stream_of_outbound_messages =
-                    stream_of_outbound_messages |> map(AbstractMessage, mapping)
+                # Fused join+map: the intermediate tuple is never materialised.
+                stream_of_outbound_messages = combine_latest_map(
+                    backend,
+                    (messages, marginals),
+                    PushNew(),
+                    AbstractMessage,
+                    mapping,
+                )
                 stream_of_outbound_messages = postprocess_stream_of_outbound_messages(
                     stream_postprocessor, stream_of_outbound_messages
                 )
@@ -299,9 +312,14 @@ function functional_dependencies(
         # We create an auxiliary local marginal with non-standard index here and inject it to other standard dependencies
         extra_localmarginal = FactorNodeLocalMarginal(name(interface))
         # Create a stream of marginals and connect it with the streams of marginals of the actual variable
-        extra_stream = MarginalObservable()
-        connect!(extra_stream, get_stream_of_marginals(getvariable(interface)))
-        set_stream_of_marginals!(extra_localmarginal, extra_stream)
+        backend = getbackend(interface)
+        extra_stream = marginal_stream(backend)
+        connect_stream!(
+            backend,
+            extra_stream,
+            get_stream_of_marginals(getvariable(interface)),
+        )
+        set_stream_of_marginals!(backend, extra_localmarginal, extra_stream)
 
         initialmarginals = specification[name(interface)]
         if !isnothing(initialmarginals)

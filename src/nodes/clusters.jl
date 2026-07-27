@@ -8,7 +8,7 @@ Local to factor node marginal also can be shared with a corresponding marginal o
 """
 mutable struct FactorNodeLocalMarginal
     const name::Symbol
-    marginal::MarginalObservable
+    marginal::Any
 
     FactorNodeLocalMarginal(name::Symbol) = new(name)
 end
@@ -19,17 +19,27 @@ tag(localmarginal::FactorNodeLocalMarginal)  = Val{name(localmarginal)}()
 get_stream_of_marginals(localmarginal::FactorNodeLocalMarginal) =
     localmarginal.marginal
 
+# A local marginal may either *alias* an existing marginal stream (when the cluster has
+# a single edge, so the variable's own marginal is the cluster marginal) or *own* a
+# freshly allocated one wired to a producer. Which case applies is decided by whether
+# `stream` already is this backend's marginal-stream type.
 function set_stream_of_marginals!(
-    localmarginal::FactorNodeLocalMarginal, stream::MarginalObservable
+    backend, localmarginal::FactorNodeLocalMarginal, stream
 )
-    localmarginal.marginal = stream
+    return __set_stream_of_marginals!(
+        backend, localmarginal, stream, marginal_stream_type(backend)
+    )
 end
 
-function set_stream_of_marginals!(
-    localmarginal::FactorNodeLocalMarginal, stream
+__set_stream_of_marginals!(
+    backend, localmarginal::FactorNodeLocalMarginal, stream::T, ::Type{T}
+) where {T} = localmarginal.marginal = stream
+
+function __set_stream_of_marginals!(
+    backend, localmarginal::FactorNodeLocalMarginal, stream, ::Type
 )
-    marginal = MarginalObservable()
-    connect!(marginal, stream)
+    marginal = marginal_stream(backend)
+    connect_stream!(backend, marginal, stream)
     localmarginal.marginal = marginal
 end
 
@@ -45,15 +55,15 @@ end
 
 get_node_local_marginals(clusters::FactorNodeLocalClusters) = clusters.marginals
 set_node_local_marginal_stream!(
-    clusters::FactorNodeLocalClusters, index, stream
-) = set_stream_of_marginals!(clusters.marginals[index], stream)
+    backend, clusters::FactorNodeLocalClusters, index, stream
+) = set_stream_of_marginals!(backend, clusters.marginals[index], stream)
 
 getfactorization(clusters::FactorNodeLocalClusters) = clusters.factorization
 getfactorization(clusters::FactorNodeLocalClusters, index::Int) =
     clusters.factorization[index]
 
 function FactorNodeLocalClusters(
-    interfaces::AbstractArray{NodeInterface}, factorization
+    interfaces::AbstractArray{<:NodeInterface}, factorization
 )
     marginals = map(
         factor -> FactorNodeLocalMarginal(clustername(factor, interfaces)),
@@ -63,7 +73,7 @@ function FactorNodeLocalClusters(
 end
 
 function FactorNodeLocalClusters(
-    interfaces::NTuple{N, NodeInterface}, factorization
+    interfaces::NTuple{N, <:NodeInterface}, factorization
 ) where {N}
     marginals = map(
         factor -> FactorNodeLocalMarginal(clustername(factor, interfaces)),
@@ -109,19 +119,20 @@ function initialize_cluster!(
     factornode,
     options,
 )
+    backend = getbackend(factornode)
     localfactorization = getfactorization(clusters, index)
-    # For the clusters of length `1` there is no need to create a new `MarginalObservable` object
-    # We can simply reuse it from the variable connected to the factor node. Potentially it saves a bit of memory 
+    # For the clusters of length `1` there is no need to create a new marginal stream
+    # We can simply reuse it from the variable connected to the factor node. Potentially it saves a bit of memory
     stream_of_cluster_marginals = if isone(length(localfactorization))
         get_stream_of_marginals(
             getvariable(getinterface(factornode, first(localfactorization)))
         )
     else
-        # For the clusters of length `>1` we need to create the new strean, but it will be assigned later
-        MarginalObservable()
+        # For the clusters of length `>1` we need to create the new stream, but it will be assigned later
+        marginal_stream(backend)
     end
     set_node_local_marginal_stream!(
-        clusters, index, stream_of_cluster_marginals
+        backend, clusters, index, stream_of_cluster_marginals
     )
 end
 
@@ -134,6 +145,7 @@ function activate_cluster!(
 )
     localfactorization = getfactorization(clusters, index)
     stream_postprocessors = getpostprocessor(options)
+    backend = getbackend(factornode)
 
     if !isone(length(localfactorization))
         # For the clusters which length is not equal to one we should collect the dependencies 
@@ -149,10 +161,10 @@ function activate_cluster!(
         marginal_dependencies = tuple(TupleTools.deleteat(get_node_local_marginals(clusters), index)...)
 
         messagestag, messages = collect_latest_messages(
-            dependencies, factornode, message_dependencies
+            backend, dependencies, factornode, message_dependencies
         )
         marginalstag, marginals = collect_latest_marginals(
-            dependencies, factornode, marginal_dependencies
+            backend, dependencies, factornode, marginal_dependencies
         )
 
         fform = functionalform(factornode)
@@ -160,9 +172,9 @@ function activate_cluster!(
         meta  = collect_meta(fform, getmetadata(options))
 
         mapping     = MarginalMapping(fform, vtag, messagestag, marginalstag, meta, node_if_required(fform, factornode))
-        marginalout = combineLatestUpdates((messages, marginals), PushNew(), Marginal, mapping, reset_vstatus)
+        marginalout = combine_latest_updates(backend, (messages, marginals), PushNew(), Marginal, mapping, reset_vstatus)
         marginalout = postprocess_stream_of_marginals(stream_postprocessors, marginalout)
 
-        set_stream_of_marginals!(marginal, marginalout)
+        set_stream_of_marginals!(backend, marginal, marginalout)
     end
 end

@@ -208,6 +208,18 @@ end
 
 functionalform(factornode::FactorNode) = factornode.fform
 getinterfaces(factornode::FactorNode) = factornode.interfaces
+
+"""
+    ReactiveMP.getbackend(x)
+
+The [`ReactiveMP.AbstractInferenceBackend`](@ref) that owns `x`'s streams.
+
+Variables store their backend directly; nodes and interfaces derive it from the
+variables they are attached to. Because a factor graph is owned end to end by a single
+backend, asking any of its parts gives the same answer.
+"""
+getbackend(factornode::AbstractFactorNode) =
+    getbackend(first(getinterfaces(factornode)))
 getinterface(factornode::FactorNode, index) = factornode.interfaces[index]
 # `getinboundinterfaces` skips the first interface, which is assumed to be the output interface
 getinboundinterfaces(factornode::FactorNode) = view(
@@ -281,6 +293,11 @@ Fields:
 - `annotations` — optional annotation processors (see [`ReactiveMP.AbstractAnnotations`](@ref))
 - `rulefallback` — optional fallback called when no `@rule` method matches
 - `callbacks` — optional callbacks invoked at key points in the message computation (see [`ReactiveMP.invoke_callback`](@ref))
+
+The execution backend is deliberately *not* configured here. It is a property of the
+graph: every variable carries the backend it was constructed with, and a node derives
+its own from its interfaces via [`ReactiveMP.getbackend`](@ref). Keeping a single source
+of truth makes it impossible for a node and its variables to disagree.
 """
 struct FactorNodeActivationOptions{M, D, P, A, R, E}
     metadata::M

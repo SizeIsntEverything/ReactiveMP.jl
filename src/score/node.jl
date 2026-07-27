@@ -31,12 +31,14 @@ function score(
     meta,
     stream_postprocessors,
 ) where {T <: CountingReal}
+    backend  = getbackend(node)
     fnstream =
-        (interface) ->
-            get_stream_of_inbound_messages(interface) |> skip_initial()
+        (interface) -> skip_initial(
+            backend, get_stream_of_inbound_messages(interface)
+        )
 
     tinterfaces = Tuple(getinterfaces(node))
-    stream = combineLatest(map(fnstream, tinterfaces), PushNew())
+    stream = combine_latest(backend, map(fnstream, tinterfaces), PushNew())
 
     vtag       = Val{clustername(getinboundinterfaces(node))}()
     msgs_names = Val{map(name, tinterfaces)}()
@@ -67,7 +69,7 @@ function score(
             end
         end
 
-    stream_of_scores = stream |> map(T, mapping)
+    stream_of_scores = stream_map(backend, stream, T, mapping)
     stream_of_scores = postprocess_stream_of_scores(
         stream_postprocessors, stream_of_scores
     )
@@ -85,12 +87,13 @@ function score(
     meta,
     stream_postprocessors,
 ) where {T <: CountingReal}
+    backend  = getbackend(node)
     fnstream =
         (localmarginal) ->
-            get_stream_of_marginals(localmarginal) |> skip_initial()
+            skip_initial(backend, get_stream_of_marginals(localmarginal))
 
     localmarginals = get_node_local_marginals(getlocalclusters(node))
-    stream = combineLatest(map(fnstream, localmarginals), PushNew())
+    stream = combine_latest(backend, map(fnstream, localmarginals), PushNew())
 
     mapping =
         let fform = functionalform(node),
@@ -103,7 +106,7 @@ function score(
             end
         end
 
-    stream_of_scores = stream |> map(T, mapping)
+    stream_of_scores = stream_map(backend, stream, T, mapping)
     stream_of_scores = postprocess_stream_of_scores(
         stream_postprocessors, stream_of_scores
     )

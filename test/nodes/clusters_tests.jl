@@ -17,7 +17,7 @@
 
         m = MarginalObservable()
 
-        set_stream_of_marginals!(localmarginal, m)
+        set_stream_of_marginals!(RocketBackend(), localmarginal, m)
 
         @test get_stream_of_marginals(localmarginal) === m
     end
@@ -31,7 +31,7 @@
 
         m = of(Marginal("message", false, false))
 
-        set_stream_of_marginals!(localmarginal, m)
+        set_stream_of_marginals!(RocketBackend(), localmarginal, m)
 
         @test get_stream_of_marginals(localmarginal) !== m
 

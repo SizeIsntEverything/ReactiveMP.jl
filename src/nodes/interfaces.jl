@@ -9,22 +9,24 @@ After graph construction the streams are unconnected (lazy). [`ReactiveMP.activa
 
 See also: [`ReactiveMP.IndexedNodeInterface`](@ref), [`ReactiveMP.get_stream_of_outbound_messages`](@ref), [`ReactiveMP.get_stream_of_inbound_messages`](@ref)
 """
-struct NodeInterface
+struct NodeInterface{M}
     name::Symbol
-    m_out::MessageObservable{AbstractMessage}
+    m_out::M
     variable::AbstractVariable
     message_index::Int
 
     function NodeInterface(name::Symbol, variable::AbstractVariable)
         # `inbound message` for variable is `m_out` for the interface
         m_out, message_index = create_new_stream_of_inbound_messages!(variable)
-        return new(name, m_out, variable, message_index)
+        return new{typeof(m_out)}(name, m_out, variable, message_index)
     end
 
     function NodeInterface(name::Symbol, variable::Any)
         return NodeInterface(name, convert(AbstractVariable, variable))
     end
 end
+
+getbackend(interface::NodeInterface) = getbackend(getvariable(interface))
 
 Base.show(io::IO, interface::NodeInterface) =
     print(io, "Interface(", name(interface), ")")
@@ -62,8 +64,9 @@ get_stream_of_outbound_messages(interface::NodeInterface) = interface.m_out
 Connects `stream` to the outbound message observable of `interface`.
 See also [`ReactiveMP.get_stream_of_outbound_messages`](@ref), [`ReactiveMP.get_stream_of_inbound_messages`](@ref).
 """
-set_stream_of_outbound_messages!(interface::NodeInterface, stream) =
-    connect!(get_stream_of_outbound_messages(interface), stream)
+set_stream_of_outbound_messages!(interface::NodeInterface, stream) = connect_stream!(
+    getbackend(interface), get_stream_of_outbound_messages(interface), stream
+)
 
 """
     get_stream_of_inbound_messages(interface)
@@ -125,6 +128,11 @@ Base.show(io::IO, manyof::ManyOf) =
     print(io, "ManyOf(", join(manyof.collection, ",", ""), ")")
 
 Rocket.getrecent(many::ManyOf) = ManyOf(getrecent(many.collection))
+# A `ManyOf` may hold either values or, on the static backend, the source cells of a
+# variadic edge group; descending through it is the same operation either way.
+stream_getrecent(many::ManyOf) = ManyOf(stream_getrecent(many.collection))
+# Wrapping a source group in `ManyOf` keeps it a source group (see `Cell.pull`).
+__carries_sources(::Type{ManyOf}) = true
 
 getdata(many::ManyOf)    = getdata(many.collection)
 is_clamped(many::ManyOf) = is_clamped(many.collection)
@@ -162,23 +170,62 @@ Base.iterate(many::ManyOf, state) = iterate(many.collection, state)
 
 Base.length(many::ManyOf) = length(many.collection)
 
-struct ManyOfObservable{S} <: Subscribable{ManyOf}
+struct ManyOfObservable{B, S} <: Subscribable{ManyOf}
+    backend::B
     source::S
 end
 
+getbackend(observable::ManyOfObservable) = observable.backend
+
+stream_getrecent(::AbstractInferenceBackend, observable::ManyOfObservable) =
+    ManyOf(stream_getrecent(getbackend(observable), observable.source))
+
 Rocket.getrecent(observable::ManyOfObservable) =
-    ManyOf(Rocket.getrecent(observable.source))
+    stream_getrecent(getbackend(observable), observable)
 
 @inline function Rocket.on_subscribe!(observable::ManyOfObservable, actor)
-    return subscribe!(observable.source |> map(ManyOf, (d) -> ManyOf(d)), actor)
+    backend = getbackend(observable)
+    return stream_subscribe!(
+        backend,
+        stream_map(backend, observable.source, ManyOf, (d) -> ManyOf(d)),
+        actor,
+    )
 end
 
+"""
+    combineLatestMessagesInUpdates(backend, indexed)
+
+Bundle the inbound message streams of a variadic edge group into a single stream carrying a
+[`ReactiveMP.ManyOf`](@ref) of them.
+
+Like `combineLatestUpdates`, the result carries the *sources* rather than their values, so
+the rule only pulls when a message is actually forced.
+"""
 function combineLatestMessagesInUpdates(
-    indexed::NTuple{N, <:IndexedNodeInterface}
+    backend, indexed::NTuple{N, <:IndexedNodeInterface}
 ) where {N}
     return ManyOfObservable(
-        combineLatestUpdates(
-            map((in) -> get_stream_of_inbound_messages(in), indexed), PushNew()
+        backend,
+        combine_latest_updates(
+            backend,
+            map((in) -> get_stream_of_inbound_messages(in), indexed),
+            PushNew(),
         ),
+    )
+end
+
+# On the static backend a stream is a cell, and `ManyOfObservable` is not one — it could not
+# be registered as a gate input. The `ManyOf` wrapping is instead folded into the gate's own
+# mapping function, which keeps the emitted value a source group (see `Cell.pull`).
+function combineLatestMessagesInUpdates(
+    backend::StaticBackend, indexed::NTuple{N, <:IndexedNodeInterface}
+) where {N}
+    return combine_latest_updates(
+        backend,
+        map((in) -> get_stream_of_inbound_messages(in), indexed),
+        PushNew(),
+        ManyOf,
+        ManyOf,
+        nothing,
     )
 end

@@ -16,7 +16,11 @@ import ReactiveMP:
     postprocess_stream_of_outbound_messages,
     set_stream_of_outbound_messages!,
     get_stream_of_inbound_messages,
-    connect!
+    connect!,
+    getbackend,
+    combine_latest,
+    combine_latest_updates,
+    stream_map
 
 """
     CVIProjectionApproximationDeltaFnRuleLayout
@@ -102,16 +106,18 @@ function deltafn_apply_layout(
 )
     let interface = factornode.out
         msgs_names      = Val{(:out,)}()
-        msgs_observable = combineLatestUpdates((get_stream_of_inbound_messages(factornode.out),), PushNew())
+        backend = getbackend(factornode)
+        msgs_observable = combine_latest_updates(backend, (get_stream_of_inbound_messages(factornode.out),), PushNew())
 
         marginal_names       = Val{(:out, :ins)}()
-        marginals_observable = combineLatestUpdates((get_stream_of_marginals(factornode.localmarginals.marginals[1]), get_stream_of_marginals(factornode.localmarginals.marginals[2])), PushNew())
+        marginals_observable = combine_latest_updates(backend, (get_stream_of_marginals(factornode.localmarginals.marginals[1]), get_stream_of_marginals(factornode.localmarginals.marginals[2])), PushNew())
 
         fform       = functionalform(factornode)
         vtag        = tag(interface)
         vconstraint = Marginalisation()
 
-        stream_of_outbound_messages = combineLatest(
+        stream_of_outbound_messages = combine_latest(
+            backend,
             (msgs_observable, marginals_observable), PushNew()
         )
 
@@ -137,7 +143,7 @@ function deltafn_apply_layout(
             factornode, stream_of_outbound_messages
         )
         stream_of_outbound_messages =
-            stream_of_outbound_messages |> map(AbstractMessage, mapping)
+            stream_map(backend, stream_of_outbound_messages, AbstractMessage, mapping)
         stream_of_outbound_messages = postprocess_stream_of_outbound_messages(
             stream_postprocessors, stream_of_outbound_messages
         )

@@ -1,7 +1,6 @@
 
 import Base: length, map
 import Base: @propagate_inbounds
-import Rocket: tap
 
 ## Equality node is a special case and has a special implementation
 ## It should not be used during model creation but instead is a part of variable node implementation
@@ -31,25 +30,29 @@ in a convenient manner so they can be reused during `prod` for random variables 
 
 See also: [`EqualityChain`](@ref)
 """
-mutable struct EqualityNode
-    left        :: LazyObservable{Missing}
-    right       :: LazyObservable{Missing}
+mutable struct EqualityNode{L}
+    left        :: L
+    right       :: L
     cache_left  :: Message
     cache_right :: Message
 
-    EqualityNode() = new(
-        lazy(Missing),
-        lazy(Missing),
-        Message(missing, true, true),
-        Message(missing, true, true),
-    )
+    EqualityNode(backend) = begin
+        left  = lazy_stream(backend, Missing)
+        right = lazy_stream(backend, Missing)
+        new{typeof(left)}(
+            left,
+            right,
+            Message(missing, true, true),
+            Message(missing, true, true),
+        )
+    end
 end
 
 getoutbound(::EqualityLeftOutbound, node::EqualityNode)  = node.left
 getoutbound(::EqualityRightOutbound, node::EqualityNode) = node.right
 
-setoutbound!(::EqualityLeftOutbound, node::EqualityNode, left)   = set!(node.left, left)
-setoutbound!(::EqualityRightOutbound, node::EqualityNode, right) = set!(node.right, right)
+setoutbound!(be, ::EqualityLeftOutbound, node::EqualityNode, left)   = set_lazy_stream!(be, node.left, left)
+setoutbound!(be, ::EqualityRightOutbound, node::EqualityNode, right) = set_lazy_stream!(be, node.right, right)
 
 getcache(::EqualityLeftOutbound, node::EqualityNode)  = node.cache_left
 getcache(::EqualityRightOutbound, node::EqualityNode) = node.cache_right
@@ -62,29 +65,36 @@ setcache!(::EqualityRightOutbound, node::EqualityNode, cache::Message) = node.ca
 """
     EqualityChain
 """
-struct EqualityChain{P, F}
+struct EqualityChain{B, N, I, P, F}
+    backend       :: B
     length        :: Int
-    nodes         :: Vector{EqualityNode}
-    inputmsgs     :: Vector{MessageObservable{AbstractMessage}}
+    nodes         :: Vector{N}
+    inputmsgs     :: Vector{I}
     cacheleft     :: BitVector
     cacheright    :: BitVector
     postprocessor :: P
     prod_fn       :: F
 
     function EqualityChain(
-        inputmsgs::Vector{MessageObservable{AbstractMessage}},
-        postprocessor::P,
-        prod_fn::F,
-    ) where {P, F}
+        backend::B, inputmsgs::Vector{I}, postprocessor::P, prod_fn::F
+    ) where {B, I, P, F}
         n = length(inputmsgs)
-        nodes = map(_ -> EqualityNode(), 1:n)
-        return new{P, F}(
-            n, nodes, inputmsgs, falses(n), falses(n), postprocessor, prod_fn
+        nodes = map(_ -> EqualityNode(backend), 1:n)
+        return new{B, eltype(nodes), I, P, F}(
+            backend,
+            n,
+            nodes,
+            inputmsgs,
+            falses(n),
+            falses(n),
+            postprocessor,
+            prod_fn,
         )
     end
 end
 
 Base.length(chain::EqualityChain) = chain.length
+getbackend(chain::EqualityChain) = chain.backend
 
 prod(chain::EqualityChain, left, right) = chain.prod_fn((left, right))
 
@@ -96,7 +106,7 @@ getpostprocessor(chain::EqualityChain) = chain.postprocessor
 __check_indices(::EqualityLeftOutbound, chain::EqualityChain, node_index)  = 1 < node_index <= length(chain)
 __check_indices(::EqualityRightOutbound, chain::EqualityChain, node_index) = 1 <= node_index < length(chain)
 
-@propagate_inbounds getoutbound(type::EqualityNodeOutboundType, chain::EqualityChain, node_index) = __check_indices(type, chain, node_index) ? getoutbound(type, getnode(chain, node_index)) : (of(missing))
+@propagate_inbounds getoutbound(type::EqualityNodeOutboundType, chain::EqualityChain, node_index) = __check_indices(type, chain, node_index) ? getoutbound(type, getnode(chain, node_index)) : stream_of(getbackend(chain), missing)
 @propagate_inbounds getinbound(chain::EqualityChain, node_index)                                  = chain.inputmsgs[node_index]
 
 @propagate_inbounds iscached(::EqualityLeftOutbound, chain::EqualityChain, node_index)  = chain.cacheleft[node_index]
@@ -138,7 +148,11 @@ nextindex(::EqualityRightOutbound, node_index) = node_index - 1
             # precompute messages in linear fashion 
             range = precompute_range(type, chain, node_index)
             for index in range
-                arg1 = as_message(getrecent(getinbound(chain, index)))
+                arg1 = as_message(
+                    stream_getrecent(
+                        getbackend(chain), getinbound(chain, index)
+                    ),
+                )
                 arg2 = as_message(getcache(type, chain, nextindex(type, index)))
                 result = prod(chain, arg1, arg2)
                 setcache!(type, getnode(chain, index), result)
@@ -162,9 +176,6 @@ struct ChainInvalidationCallback
         return new(index, chain.cacheleft, chain.cacheright)
     end
 end
-
-Rocket.tap(callback::ChainInvalidationCallback) =
-    Rocket.TapOperator{ChainInvalidationCallback}(callback)
 
 function (callback::ChainInvalidationCallback)(_)
     fill_bitarray!(
@@ -194,12 +205,10 @@ function (mapping::ChainOutboundMapping)(_)
     return as_message(prod(mapping.chain, from_left, from_right))
 end
 
-Base.map(::Type{Message}, mapping::ChainOutboundMapping) =
-    Rocket.MapOperator{Message, ChainOutboundMapping}(mapping)
-
 function initialize!(chain::EqualityChain, outputmsgs::AbstractVector)
     n = length(chain)
 
+    backend       = getbackend(chain)
     postprocessor = getpostprocessor(chain)
 
     Left  = EqualityLeftOutbound()
@@ -209,31 +218,43 @@ function initialize!(chain::EqualityChain, outputmsgs::AbstractVector)
         node = getnode(chain, index)
 
         # As soon as we receive new inbound message - we invalidate cache for part of the chain: see ChainInvalidationCallback
-        input =
-            getinbound(chain, index) |>
-            tap(ChainInvalidationCallback(index, chain)) |>
-            share_recent()
+        input = stream_share_recent(
+            backend,
+            stream_tap(
+                backend,
+                getinbound(chain, index),
+                ChainInvalidationCallback(index, chain),
+            ),
+        )
 
-        left = combineLatestUpdates(
-            (getoutbound(Left, chain, nextindex(Left, index)), input), PushNew()
+        left = combine_latest_updates(
+            backend,
+            (getoutbound(Left, chain, nextindex(Left, index)), input),
+            PushNew(),
         )
         left = postprocess_stream_of_outbound_messages(postprocessor, left)
-        left = left |> map_to(missing) |> share_recent()
+        left = stream_share_recent(
+            backend, stream_map_to(backend, left, missing)
+        )
 
-        right = combineLatestUpdates(
+        right = combine_latest_updates(
+            backend,
             (getoutbound(Right, chain, nextindex(Right, index)), input),
             PushNew(),
         )
         right = postprocess_stream_of_outbound_messages(postprocessor, right)
-        right = right |> map_to(missing) |> share_recent()
+        right = stream_share_recent(
+            backend, stream_map_to(backend, right, missing)
+        )
 
-        setoutbound!(Left, node, left)
-        setoutbound!(Right, node, right)
+        setoutbound!(backend, Left, node, left)
+        setoutbound!(backend, Right, node, right)
 
         from_left  = getoutbound(Right, chain, nextindex(Right, index)) # Inbound message comming from left direction  (is a right from `index - 1`)
         from_right = getoutbound(Left, chain, nextindex(Left, index))  # Inbound message comming from right direction (is a left from `index + 1`)
 
-        outputmsg = combineLatestUpdates(
+        outputmsg = combine_latest_updates(
+            backend,
             (from_left, from_right),
             PushNew(),
             Message,
@@ -241,7 +262,7 @@ function initialize!(chain::EqualityChain, outputmsgs::AbstractVector)
             reset_vstatus,
         )
 
-        connect!(outputmsgs[index], outputmsg)
+        connect_stream!(backend, outputmsgs[index], outputmsg)
     end
 
     return nothing

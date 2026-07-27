@@ -18,8 +18,13 @@ function score(
             return scaling * entropy
         end
     end
-    stream_of_scores =
-        get_stream_of_marginals(variable) |> skip_initial() |> map(T, mapping)
+    backend = getbackend(variable)
+    stream_of_scores = stream_map(
+        backend,
+        skip_initial(backend, get_stream_of_marginals(variable)),
+        T,
+        mapping,
+    )
     stream_of_scores = postprocess_stream_of_scores(
         stream_postprocessors, stream_of_scores
     )

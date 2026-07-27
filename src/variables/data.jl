@@ -8,20 +8,22 @@ at creation time and can be updated later via [`ReactiveMP.new_observation!`](@r
 
 See also: [`ReactiveMP.RandomVariable`](@ref), [`ReactiveMP.ConstVariable`](@ref)
 """
-mutable struct DataVariable{M, P} <: AbstractVariable
-    input_messages :: Vector{MessageObservable{AbstractMessage}}
-    marginal       :: MarginalObservable
+mutable struct DataVariable{B, I, G, M, P} <: AbstractVariable
+    backend        :: B
+    input_messages :: Vector{I}
+    marginal       :: G
     messageout     :: M
     prediction     :: P
     label          :: Any
 end
 
-function DataVariable(; label = nothing)
-    messageout = RecentSubject(Message)
-    marginal   = MarginalObservable()
-    prediction = MarginalObservable()
+function DataVariable(; label = nothing, backend = default_backend())
+    messageout = source_stream(backend, Message)
+    marginal   = marginal_stream(backend)
+    prediction = marginal_stream(backend)
     return DataVariable(
-        Vector{MessageObservable{AbstractMessage}}(),
+        backend,
+        Vector{message_stream_type(backend, AbstractMessage)}(),
         marginal,
         messageout,
         prediction,
@@ -29,12 +31,17 @@ function DataVariable(; label = nothing)
     )
 end
 
+getbackend(datavar::DataVariable) = datavar.backend
+
 """
-    datavar(; label = nothing)
+    datavar(; label = nothing, backend = ReactiveMP.default_backend())
 
 Creates a new [`ReactiveMP.DataVariable`](@ref) with an optional `label` for identification.
+
+See [`ReactiveMP.AbstractInferenceBackend`](@ref) for `backend`.
 """
-datavar(; label = nothing) = DataVariable(; label = label)
+datavar(; label = nothing, backend = default_backend()) =
+    DataVariable(; label = label, backend = backend)
 
 degree(datavar::DataVariable) = length(datavar.input_messages)
 
@@ -49,12 +56,13 @@ get_stream_of_marginals(datavar::DataVariable) = datavar.marginal
 get_stream_of_predictions(datavar::DataVariable) = datavar.prediction
 
 set_stream_of_marginals!(datavar::DataVariable, stream) =
-    connect!(datavar.marginal, stream)
+    connect_stream!(getbackend(datavar), datavar.marginal, stream)
 set_stream_of_predictions!(datavar::DataVariable, stream) =
-    connect!(datavar.prediction, stream)
+    connect_stream!(getbackend(datavar), datavar.prediction, stream)
 
 function create_new_stream_of_inbound_messages!(datavar::DataVariable)
-    new_stream_of_inbound_messages = MessageObservable(AbstractMessage)
+    new_stream_of_inbound_messages =
+        message_stream(getbackend(datavar), AbstractMessage)
     push!(datavar.input_messages, new_stream_of_inbound_messages)
     return new_stream_of_inbound_messages, length(datavar.input_messages)
 end
@@ -106,11 +114,14 @@ See also: [`ReactiveMP.DataVariableActivationOptions`](@ref), [`ReactiveMP.activ
 function activate!(
     datavar::DataVariable, options::DataVariableActivationOptions
 )
+    backend = getbackend(datavar)
+
     if options.prediction
-        # if the prediction is requested, we instantiate the stream of predictions 
-        # as the product of all inbound messages to the datavar 
+        # if the prediction is requested, we instantiate the stream of predictions
+        # as the product of all inbound messages to the datavar
         # otherwise the stream of predictions is empty
-        stream_of_predictions = collectLatest(
+        stream_of_predictions = collect_latest(
+            backend,
             AbstractMessage,
             Marginal,
             datavar.input_messages,
@@ -126,29 +137,39 @@ function activate!(
     if options.linked
         # If the variable is linked to another we need to apply a transformation from the linked variables
         # and redirect the updates to the `datavar` messageout stream
-        linkvalues = combineLatestUpdates(
-            map(l -> __link_getmarginal(l), options.args)
+        linkvalues = combine_latest_updates(
+            backend, map(l -> __link_getmarginal(backend, l), options.args)
         )
-        linkstream =
-            linkvalues |> map(Any, (args) -> let f = options.transform
-                return __apply_link(f, getrecent.(args))
-            end)
+        linkstream = stream_map(
+            backend,
+            linkvalues,
+            Any,
+            (args) -> let f = options.transform
+                return __apply_link(
+                    f, map(a -> stream_getrecent(backend, a), args)
+                )
+            end,
+        )
         # This subscription should unsubscribe automatically when the linked `datavar`s complete
-        subscribe!(linkstream, (val) -> new_observation!(datavar, val))
+        stream_subscribe!(
+            backend, linkstream, (val) -> new_observation!(datavar, val)
+        )
     end
 
     # The marginal stream is always the same as the message out
     # but converted to Marginal with the as_marginal function
-    stream_of_marginals = datavar.messageout |> map(Marginal, as_marginal)
+    stream_of_marginals =
+        stream_map(backend, datavar.messageout, Marginal, as_marginal)
     set_stream_of_marginals!(datavar, stream_of_marginals)
 
     return nothing
 end
 
-__link_getmarginal(constant) = of(Marginal(PointMass(constant), true, false))
-__link_getmarginal(l::AbstractVariable) = get_stream_of_marginals(l)
-__link_getmarginal(l::AbstractArray{<:AbstractVariable}) =
-    collectLatest(map(get_stream_of_marginals, l))
+__link_getmarginal(backend, constant) =
+    stream_of(backend, Marginal(PointMass(constant), true, false))
+__link_getmarginal(backend, l::AbstractVariable) = get_stream_of_marginals(l)
+__link_getmarginal(backend, l::AbstractArray{<:AbstractVariable}) =
+    collect_latest_values(backend, map(get_stream_of_marginals, l))
 
 __apply_link(f::F, args) where {F} = __apply_link(f, getdata.(args))
 __apply_link(f::F, args::NTuple{N, PointMass}) where {F, N} = f(mean.(args)...)
@@ -163,8 +184,8 @@ Pass `missing` to indicate that the observation is not available.
 """
 new_observation!(datavar::DataVariable, data) =
     new_observation!(datavar, PointMass(data))
-new_observation!(datavar::DataVariable, data::PointMass) = next!(datavar.messageout, Message(data, false, false))
-new_observation!(datavar::DataVariable, ::Missing)       = next!(datavar.messageout, Message(missing, false, false))
+new_observation!(datavar::DataVariable, data::PointMass) = emit!(datavar.messageout, Message(data, false, false))
+new_observation!(datavar::DataVariable, ::Missing)       = emit!(datavar.messageout, Message(missing, false, false))
 
 function new_observation!(
     datavars::AbstractArray{<:DataVariable}, data::AbstractArray

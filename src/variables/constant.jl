@@ -9,28 +9,42 @@ Use [`constvar`](@ref) to create an instance.
 
 See also: [`ReactiveMP.RandomVariable`](@ref), [`ReactiveMP.DataVariable`](@ref)
 """
-mutable struct ConstVariable <: AbstractVariable
-    marginal   :: MarginalObservable
-    messageout :: MessageObservable
+mutable struct ConstVariable{B, M, O} <: AbstractVariable
+    backend    :: B
+    marginal   :: M
+    messageout :: O
     constant   :: Any
     nconnected :: Int
     label      :: Any
 end
 
-function ConstVariable(constant; label = nothing)
-    marginal = MarginalObservable()
-    connect!(marginal, of(Marginal(PointMass(constant), true, false)))
-    messageout = MessageObservable(AbstractMessage)
-    connect!(messageout, of(Message(PointMass(constant), true, false)))
-    return ConstVariable(marginal, messageout, constant, 0, label)
+function ConstVariable(constant; label = nothing, backend = default_backend())
+    marginal = marginal_stream(backend)
+    connect_stream!(
+        backend,
+        marginal,
+        stream_of(backend, Marginal(PointMass(constant), true, false)),
+    )
+    messageout = message_stream(backend, AbstractMessage)
+    connect_stream!(
+        backend,
+        messageout,
+        stream_of(backend, Message(PointMass(constant), true, false)),
+    )
+    return ConstVariable(backend, marginal, messageout, constant, 0, label)
 end
 
 """
-    constvar(constant; label = nothing)
+    constvar(constant; label = nothing, backend = ReactiveMP.default_backend())
 
 Creates a new [`ReactiveMP.ConstVariable`](@ref) with the given `constant` value and an optional `label` for identification.
+
+See [`ReactiveMP.AbstractInferenceBackend`](@ref) for `backend`.
 """
-constvar(constant; label = nothing) = ConstVariable(constant; label = label)
+constvar(constant; label = nothing, backend = default_backend()) =
+    ConstVariable(constant; label = label, backend = backend)
+
+getbackend(constvar::ConstVariable) = constvar.backend
 
 degree(constvar::ConstVariable) = constvar.nconnected
 getconst(constvar::ConstVariable) = constvar.constant

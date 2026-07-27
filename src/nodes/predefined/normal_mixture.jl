@@ -137,20 +137,22 @@ function functional_dependencies(
 end
 
 function collect_latest_messages(
+    backend,
     ::NormalMixtureNodeFunctionalDependencies,
     factornode::NormalMixtureNode{N},
     message_dependencies::Tuple{},
 ) where {N}
-    return nothing, of(nothing)
+    return nothing, stream_of(backend, nothing)
 end
 
 function collect_latest_marginals(
+    backend,
     ::NormalMixtureNodeFunctionalDependencies,
     factornode::NormalMixtureNode{N},
     marginal_dependencies::Tuple{
-        NodeInterface,
-        NTuple{N, IndexedNodeInterface},
-        NTuple{N, IndexedNodeInterface},
+        <:NodeInterface,
+        NTuple{N, <:IndexedNodeInterface},
+        NTuple{N, <:IndexedNodeInterface},
     },
 ) where {N}
     varinterface    = marginal_dependencies[1]
@@ -160,18 +162,22 @@ function collect_latest_marginals(
     marginal_names = Val{(
         name(varinterface), name(meansinterfaces[1]), name(precsinterfaces[1])
     )}()
-    marginals_observable =
-        combineLatest(
+    marginals_observable = stream_map_to(
+        backend,
+        combine_latest(
+            backend,
             (
                 get_stream_of_marginals(getvariable(varinterface)),
-                combineLatest(
+                combine_latest(
+                    backend,
                     map(
                         (prec) -> get_stream_of_marginals(getvariable(prec)),
                         reverse(precsinterfaces),
                     ),
                     PushNew(),
                 ),
-                combineLatest(
+                combine_latest(
+                    backend,
                     map(
                         (mean) -> get_stream_of_marginals(getvariable(mean)),
                         reverse(meansinterfaces),
@@ -180,7 +186,8 @@ function collect_latest_marginals(
                 ),
             ),
             PushNew(),
-        ) |> map_to((
+        ),
+        (
             get_stream_of_marginals(getvariable(varinterface)),
             ManyOf(
                 map(
@@ -194,16 +201,18 @@ function collect_latest_marginals(
                     precsinterfaces,
                 ),
             ),
-        ))
+        ),
+    )
 
     return marginal_names, marginals_observable
 end
 
 function collect_latest_marginals(
+    backend,
     ::NormalMixtureNodeFunctionalDependencies,
     factornode::NormalMixtureNode{N},
     marginal_dependencies::Tuple{
-        NodeInterface, NodeInterface, IndexedNodeInterface
+        <:NodeInterface, <:NodeInterface, <:IndexedNodeInterface
     },
 ) where {N}
     outinterface    = marginal_dependencies[1]
@@ -211,7 +220,7 @@ function collect_latest_marginals(
     varinterface    = marginal_dependencies[3]
 
     marginal_names       = Val{(name(outinterface), name(switchinterface), name(varinterface))}()
-    marginals_observable = combineLatestUpdates((get_stream_of_marginals(getvariable(outinterface)), get_stream_of_marginals(getvariable(switchinterface)), get_stream_of_marginals(getvariable(varinterface))), PushNew())
+    marginals_observable = combine_latest_updates(backend, (get_stream_of_marginals(getvariable(outinterface)), get_stream_of_marginals(getvariable(switchinterface)), get_stream_of_marginals(getvariable(varinterface))), PushNew())
 
     return marginal_names, marginals_observable
 end
@@ -255,27 +264,37 @@ function score(
     meta,
     stream_postprocessors,
 ) where {T <: CountingReal, N}
-    stream = combineLatest(
+    backend = getbackend(node)
+    stream = combine_latest(
+        backend,
         (
-            get_stream_of_marginals(getvariable(node.out)) |> skip_initial(),
-            get_stream_of_marginals(getvariable(node.switch)) |> skip_initial(),
+            skip_initial(backend, get_stream_of_marginals(getvariable(node.out))),
+            skip_initial(
+                backend, get_stream_of_marginals(getvariable(node.switch))
+            ),
             ManyOfObservable(
-                combineLatest(
+                backend,
+                combine_latest(
+                    backend,
                     map(
-                        (mean) ->
-                            get_stream_of_marginals(getvariable(mean)) |>
-                            skip_initial(),
+                        (mean) -> skip_initial(
+                            backend,
+                            get_stream_of_marginals(getvariable(mean)),
+                        ),
                         node.means,
                     ),
                     PushNew(),
                 ),
             ),
             ManyOfObservable(
-                combineLatest(
+                backend,
+                combine_latest(
+                    backend,
                     map(
-                        (prec) ->
-                            get_stream_of_marginals(getvariable(prec)) |>
-                            skip_initial(),
+                        (prec) -> skip_initial(
+                            backend,
+                            get_stream_of_marginals(getvariable(prec)),
+                        ),
                         node.precs,
                     ),
                     PushNew(),
@@ -312,7 +331,7 @@ function score(
         end
     end
 
-    stream_of_scores = stream |> map(T, mapping)
+    stream_of_scores = stream_map(backend, stream, T, mapping)
     stream_of_scores = postprocess_stream_of_scores(
         stream_postprocessors, stream_of_scores
     )

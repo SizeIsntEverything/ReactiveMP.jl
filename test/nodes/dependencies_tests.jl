@@ -28,37 +28,33 @@
 
     a, b, c = getinterfaces(node)
 
-    @testset let (tag, stream) = collect_latest_messages(dependencies, node, ())
+    @testset let (tag, stream) = collect_latest_messages(RocketBackend(), dependencies, node, ())
         @test tag === nothing
         @test check_stream_updated_once(stream) === nothing
     end
 
-    @testset let (tag, stream) = collect_latest_messages(
-            dependencies, node, (a, b, c)
+    @testset let (tag, stream) = collect_latest_messages(RocketBackend(), dependencies, node, (a, b, c)
         )
         @test tag === Val((:a, :b, :c))
         @test getdata.(getrecent.(check_stream_updated_once(stream))) ===
             (PointMass(1), PointMass(2), PointMass(3))
     end
 
-    @testset let (tag, stream) = collect_latest_messages(
-            dependencies, node, (a, b)
+    @testset let (tag, stream) = collect_latest_messages(RocketBackend(), dependencies, node, (a, b)
         )
         @test tag === Val((:a, :b))
         @test getdata.(getrecent.(check_stream_updated_once(stream))) ===
             (PointMass(1), PointMass(2))
     end
 
-    @testset let (tag, stream) = collect_latest_messages(
-            dependencies, node, (b, c)
+    @testset let (tag, stream) = collect_latest_messages(RocketBackend(), dependencies, node, (b, c)
         )
         @test tag === Val((:b, :c))
         @test getdata.(getrecent.(check_stream_updated_once(stream))) ===
             (PointMass(2), PointMass(3))
     end
 
-    @testset let (tag, stream) = collect_latest_messages(
-            dependencies, node, (a, c)
+    @testset let (tag, stream) = collect_latest_messages(RocketBackend(), dependencies, node, (a, c)
         )
         @test tag === Val((:a, :c))
         @test getdata.(getrecent.(check_stream_updated_once(stream))) ===
@@ -101,36 +97,32 @@ end
 
     a, b, c = get_node_local_marginals(getlocalclusters(node))
 
-    set_stream_of_marginals!(a, get_stream_of_marginals(a_v))
-    set_stream_of_marginals!(b, get_stream_of_marginals(b_v))
-    set_stream_of_marginals!(c, get_stream_of_marginals(c_v))
+    set_stream_of_marginals!(RocketBackend(), a, get_stream_of_marginals(a_v))
+    set_stream_of_marginals!(RocketBackend(), b, get_stream_of_marginals(b_v))
+    set_stream_of_marginals!(RocketBackend(), c, get_stream_of_marginals(c_v))
 
-    @testset let (tag, stream) = collect_latest_marginals(
-            dependencies, node, (a, b, c)
+    @testset let (tag, stream) = collect_latest_marginals(RocketBackend(), dependencies, node, (a, b, c)
         )
         @test tag === Val((:a, :b, :c))
         @test getdata.(getrecent.(check_stream_updated_once(stream))) ===
             (PointMass(1), PointMass(2), PointMass(3))
     end
 
-    @testset let (tag, stream) = collect_latest_marginals(
-            dependencies, node, (a, b)
+    @testset let (tag, stream) = collect_latest_marginals(RocketBackend(), dependencies, node, (a, b)
         )
         @test tag === Val((:a, :b))
         @test getdata.(getrecent.(check_stream_updated_once(stream))) ===
             (PointMass(1), PointMass(2))
     end
 
-    @testset let (tag, stream) = collect_latest_marginals(
-            dependencies, node, (b, c)
+    @testset let (tag, stream) = collect_latest_marginals(RocketBackend(), dependencies, node, (b, c)
         )
         @test tag === Val((:b, :c))
         @test getdata.(getrecent.(check_stream_updated_once(stream))) ===
             (PointMass(2), PointMass(3))
     end
 
-    @testset let (tag, stream) = collect_latest_marginals(
-            dependencies, node, (a, c)
+    @testset let (tag, stream) = collect_latest_marginals(RocketBackend(), dependencies, node, (a, c)
         )
         @test tag === Val((:a, :c))
         @test getdata.(getrecent.(check_stream_updated_once(stream))) ===
@@ -176,11 +168,11 @@ end
     sb = RecentSubject(Marginal)
     sc = RecentSubject(Marginal)
 
-    set_stream_of_marginals!(a, sa)
-    set_stream_of_marginals!(b, sb)
-    set_stream_of_marginals!(c, sc)
+    set_stream_of_marginals!(RocketBackend(), a, sa)
+    set_stream_of_marginals!(RocketBackend(), b, sb)
+    set_stream_of_marginals!(RocketBackend(), c, sc)
 
-    (tag, stream) = collect_latest_marginals(dependencies, node, (a, b, c))
+    (tag, stream) = collect_latest_marginals(RocketBackend(), dependencies, node, (a, b, c))
 
     updates = Ref(0)
     subscription = subscribe!(stream, (_) -> updates[] += 1)
@@ -261,7 +253,7 @@ end
         push!(getvariable(interface).output_messages, output)
     end
 
-    (tag, stream) = collect_latest_messages(dependencies, node, (a, b, c))
+    (tag, stream) = collect_latest_messages(RocketBackend(), dependencies, node, (a, b, c))
 
     updates = Ref(0)
     subscription = subscribe!(stream, (_) -> updates[] += 1)

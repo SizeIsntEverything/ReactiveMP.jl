@@ -76,17 +76,19 @@ function deltafn_apply_layout(
 
         # CVI does not need an inbound message 
         msgs_names      = nothing
-        msgs_observable = of(nothing)
+        backend = getbackend(factornode)
+        msgs_observable = stream_of(backend, nothing)
 
         # CVI requires `q_ins`
         marginal_names       = Val{(:ins,)}()
-        marginals_observable = combineLatestUpdates((get_stream_of_marginals(factornode.localmarginals.marginals[2]),), PushNew())
+        marginals_observable = combine_latest_updates(backend, (get_stream_of_marginals(factornode.localmarginals.marginals[2]),), PushNew())
 
         fform       = functionalform(factornode)
         vtag        = tag(interface)
         vconstraint = Marginalisation()
 
-        stream_of_outbound_messages = combineLatest(
+        stream_of_outbound_messages = combine_latest(
+            backend,
             (msgs_observable, marginals_observable), PushNew()
         )
 
@@ -112,7 +114,7 @@ function deltafn_apply_layout(
             factornode, stream_of_outbound_messages
         )
         stream_of_outbound_messages =
-            stream_of_outbound_messages |> map(AbstractMessage, mapping)
+            stream_map(backend, stream_of_outbound_messages, AbstractMessage, mapping)
         stream_of_outbound_messages = postprocess_stream_of_outbound_messages(
             stream_postprocessors, stream_of_outbound_messages
         )
