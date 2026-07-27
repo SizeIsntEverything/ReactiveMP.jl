@@ -54,7 +54,11 @@ can observe.
 The fallback conservatively returns `true`, so custom and dynamically keyed
 callback handlers retain the existing behavior unless they provide a more
 specific method. `nothing` and `NamedTuple` callbacks can be filtered exactly.
+
+See also: [`ReactiveMP.invoke_callback`](@ref), [`ReactiveMP.Event`](@ref)
 """
+function is_callback_interested end
+
 @inline is_callback_interested(::Nothing, ::Val) = false
 @inline is_callback_interested(::NamedTuple{K}, ::Val{E}) where {K, E} =
     E in K

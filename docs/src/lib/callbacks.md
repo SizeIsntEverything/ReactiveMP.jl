@@ -8,6 +8,7 @@ ReactiveMP.Event
 ReactiveMP.event_name
 ReactiveMP.handle_event
 ReactiveMP.invoke_callback
+ReactiveMP.is_callback_interested
 ReactiveMP.merge_callbacks
 ReactiveMP.MergedCallbacks
 ```
