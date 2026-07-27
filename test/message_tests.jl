@@ -342,7 +342,9 @@ end
 end
 
 @testitem "MessageMapping should call provided callbacks handler" begin
-    import ReactiveMP: MessageMapping, getdata, AnnotationDict
+    using UUIDs
+    import ReactiveMP:
+        MessageMapping, getdata, AnnotationDict, merge_callbacks
 
     struct SomeArbitraryNodeCallbacksTests end
 
@@ -391,6 +393,57 @@ end
     @test events[2].data.marginals === marginals
     @test events[2].data.result === 2
     @test events[2].data.annotations isa AnnotationDict
+    @test events[1].data.span_id isa UUID
+    @test events[1].data.span_id === events[2].data.span_id
+
+    after_only_spans = Any[]
+    after_only_mapping = MessageMapping(
+        SomeArbitraryNodeCallbacksTests,
+        Val(:out),
+        Marginalisation(),
+        Val((:in,)),
+        nothing,
+        nothing,
+        (),
+        SomeArbitraryNodeCallbacksTests(),
+        nothing,
+        (
+            after_message_rule_call = (event) ->
+                push!(after_only_spans, event.span_id),
+        ),
+    )
+    @test getdata(after_only_mapping(messages, marginals)) == 2
+    @test length(after_only_spans) == 1
+    @test only(after_only_spans) isa UUID
+
+    before_spans = Any[]
+    after_spans = Any[]
+    merged_mapping = MessageMapping(
+        SomeArbitraryNodeCallbacksTests,
+        Val(:out),
+        Marginalisation(),
+        Val((:in,)),
+        nothing,
+        nothing,
+        (),
+        SomeArbitraryNodeCallbacksTests(),
+        nothing,
+        merge_callbacks(
+            (
+                before_message_rule_call = (event) ->
+                    push!(before_spans, event.span_id),
+            ),
+            (
+                after_message_rule_call = (event) ->
+                    push!(after_spans, event.span_id),
+            ),
+        ),
+    )
+    @test getdata(merged_mapping(messages, marginals)) == 2
+    @test length(before_spans) == 1
+    @test length(after_spans) == 1
+    @test only(before_spans) isa UUID
+    @test only(before_spans) === only(after_spans)
 end
 
 @testmodule MessageProductContextUtils begin

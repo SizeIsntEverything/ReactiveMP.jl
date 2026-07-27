@@ -45,6 +45,22 @@ See also: [`ReactiveMP.Event`](@ref), [`ReactiveMP.invoke_callback`](@ref), [`Re
 function handle_event end
 
 """
+    is_callback_interested(callbacks, ::Val{E})
+
+Returns whether `callbacks` may observe an [`Event{E}`](@ref). This predicate is
+used to avoid constructing callback events and span identifiers that no handler
+can observe.
+
+The fallback conservatively returns `true`, so custom and dynamically keyed
+callback handlers retain the existing behavior unless they provide a more
+specific method. `nothing` and `NamedTuple` callbacks can be filtered exactly.
+"""
+@inline is_callback_interested(::Nothing, ::Val) = false
+@inline is_callback_interested(::NamedTuple{K}, ::Val{E}) where {K, E} =
+    E in K
+@inline is_callback_interested(callbacks, ::Val) = true
+
+"""
     invoke_callback(callbacks, event::Event)
 
 Invokes the callback handler(s) for the given event and returns the `event` itself.
@@ -123,6 +139,20 @@ struct MergedCallbacks{C}
     callbacks::C
 end
 
+@inline function is_callback_interested(
+    merged::MergedCallbacks, event_name::Val
+)
+    return _is_callback_interested(merged.callbacks, event_name)
+end
+
+@inline _is_callback_interested(::Tuple{}, ::Val) = false
+@inline function _is_callback_interested(
+    callbacks::Tuple, event_name::Val
+)
+    return is_callback_interested(first(callbacks), event_name) ||
+           _is_callback_interested(Base.tail(callbacks), event_name)
+end
+
 """
     merge_callbacks(callbacks_handlers...)
 
@@ -179,6 +209,31 @@ end
 
 function generate_span_id(callbacks)
     return uuid4()
+end
+
+"""
+    generate_span_id(callbacks, event_name::Val)
+    generate_span_id(callbacks, before_event_name::Val, after_event_name::Val)
+
+Generates a span identifier only when `callbacks` may observe at least one of
+the supplied event names. This event-aware form is intended for matching
+before/after event pairs: if either side is observed, both sides use the same
+identifier.
+
+The one-argument [`generate_span_id`](@ref) method retains its original
+behavior for callers that do not provide event names.
+"""
+@inline function generate_span_id(callbacks, event_name::Val)
+    return is_callback_interested(callbacks, event_name) ? uuid4() : nothing
+end
+
+@inline function generate_span_id(
+    callbacks, first_event_name::Val, second_event_name::Val
+)
+    return (
+        is_callback_interested(callbacks, first_event_name) ||
+        is_callback_interested(callbacks, second_event_name)
+    ) ? uuid4() : nothing
 end
 
 # Internal helper used by the `Base.show` methods of the event types defined in

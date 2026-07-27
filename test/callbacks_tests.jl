@@ -170,6 +170,64 @@ end
         :after_product_of_two_messages
 end
 
+@testitem "Callback interest filtering is exact for static handlers and conservative otherwise" setup = [
+    CallbacksTestUtils
+] begin
+    using UUIDs
+    import ReactiveMP:
+        generate_span_id, is_callback_interested, merge_callbacks
+
+    before_rule = Val(:before_message_rule_call)
+    after_rule = Val(:after_message_rule_call)
+    after_iteration = Val(:after_iteration)
+
+    after_iteration_only = (after_iteration = (event) -> nothing,)
+    after_rule_only = (after_message_rule_call = (event) -> nothing,)
+
+    @test !is_callback_interested(nothing, before_rule)
+    @test !is_callback_interested(after_iteration_only, before_rule)
+    @test is_callback_interested(after_iteration_only, after_iteration)
+    @test is_callback_interested(after_rule_only, after_rule)
+
+    dynamic_after_rule = Dict{Symbol, Any}(
+        :after_message_rule_call => (event) -> nothing
+    )
+    @test is_callback_interested(dynamic_after_rule, before_rule)
+    @test is_callback_interested(dynamic_after_rule, after_rule)
+
+    struct ConservativeCustomHandler end
+    custom_handler = ConservativeCustomHandler()
+    @test is_callback_interested(custom_handler, before_rule)
+    @test is_callback_interested(custom_handler, after_rule)
+
+    unrelated = merge_callbacks(nothing, after_iteration_only)
+    interested = merge_callbacks(
+        nothing, after_iteration_only, after_rule_only
+    )
+    conservative = merge_callbacks(after_iteration_only, custom_handler)
+    @test !is_callback_interested(unrelated, before_rule)
+    @test !is_callback_interested(unrelated, after_rule)
+    @test !is_callback_interested(interested, before_rule)
+    @test is_callback_interested(interested, after_rule)
+    @test is_callback_interested(conservative, before_rule)
+
+    @test isnothing(generate_span_id(after_iteration_only, before_rule))
+    @test generate_span_id(after_rule_only, after_rule) isa UUID
+    @test isnothing(
+        generate_span_id(
+            after_iteration_only, before_rule, after_rule
+        )
+    )
+    @test generate_span_id(after_rule_only, before_rule, after_rule) isa UUID
+    @test generate_span_id(interested, before_rule, after_rule) isa UUID
+    @test generate_span_id(dynamic_after_rule, before_rule, after_rule) isa UUID
+    @test generate_span_id(custom_handler, before_rule, after_rule) isa UUID
+
+    # The legacy API remains conservative for callers that do not specify
+    # which event pair they are about to emit.
+    @test generate_span_id(after_iteration_only) isa UUID
+end
+
 @testitem "It should be possible to define custom callback handlers via handle_event" setup = [
     CallbacksTestUtils
 ] begin

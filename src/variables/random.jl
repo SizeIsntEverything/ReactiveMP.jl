@@ -161,20 +161,31 @@ function _compute_marginal_from_messages(
     messages,
 )
     context = options.prod_context_for_marginal_computation
-    span_id = generate_span_id(context.callbacks)
-    invoke_callback(
-        context.callbacks,
-        BeforeMarginalComputationEvent(randomvar, context, messages, span_id),
+    callbacks = context.callbacks
+    before_marginal_event = Val(:before_marginal_computation)
+    after_marginal_event = Val(:after_marginal_computation)
+    span_id = generate_span_id(
+        callbacks, before_marginal_event, after_marginal_event
     )
+    if is_callback_interested(callbacks, before_marginal_event)
+        invoke_callback(
+            callbacks,
+            BeforeMarginalComputationEvent(
+                randomvar, context, messages, span_id
+            ),
+        )
+    end
     result = as_marginal(
         compute_product_of_messages(randomvar, context, messages)
     )
-    invoke_callback(
-        context.callbacks,
-        AfterMarginalComputationEvent(
-            randomvar, context, messages, result, span_id
-        ),
-    )
+    if is_callback_interested(callbacks, after_marginal_event)
+        invoke_callback(
+            callbacks,
+            AfterMarginalComputationEvent(
+                randomvar, context, messages, result, span_id
+            ),
+        )
+    end
     return result
 end
 

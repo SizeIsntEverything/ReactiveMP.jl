@@ -182,13 +182,20 @@ function compute_product_of_two_messages(
     left::Message,
     right::Message,
 )
-    span_id = generate_span_id(context.callbacks)
-    invoke_callback(
-        context.callbacks,
-        BeforeProductOfTwoMessagesEvent(
-            variable, context, left, right, span_id
-        ),
+    callbacks = context.callbacks
+    before_product_event = Val(:before_product_of_two_messages)
+    after_product_event = Val(:after_product_of_two_messages)
+    span_id = generate_span_id(
+        callbacks, before_product_event, after_product_event
     )
+    if is_callback_interested(callbacks, before_product_event)
+        invoke_callback(
+            callbacks,
+            BeforeProductOfTwoMessagesEvent(
+                variable, context, left, right, span_id
+            ),
+        )
+    end
 
     # We propagate clamped message, in case if both are clamped
     is_prod_clamped = is_clamped(left) && is_clamped(right)
@@ -204,30 +211,38 @@ function compute_product_of_two_messages(
     new_dist   = prod(context.prod_constraint, left_dist, right_dist)
 
     if context.form_constraint_check_strategy === FormConstraintCheckEach()
-        form_span_id = generate_span_id(context.callbacks)
-        invoke_callback(
-            context.callbacks,
-            BeforeFormConstraintAppliedEvent(
-                variable,
-                context,
-                FormConstraintCheckEach(),
-                new_dist,
-                form_span_id,
-            ),
+        before_form_event = Val(:before_form_constraint_applied)
+        after_form_event = Val(:after_form_constraint_applied)
+        form_span_id = generate_span_id(
+            callbacks, before_form_event, after_form_event
         )
+        if is_callback_interested(callbacks, before_form_event)
+            invoke_callback(
+                callbacks,
+                BeforeFormConstraintAppliedEvent(
+                    variable,
+                    context,
+                    FormConstraintCheckEach(),
+                    new_dist,
+                    form_span_id,
+                ),
+            )
+        end
         unconstrained_dist = new_dist
         new_dist = constrain_form(context.form_constraint, new_dist)
-        invoke_callback(
-            context.callbacks,
-            AfterFormConstraintAppliedEvent(
-                variable,
-                context,
-                FormConstraintCheckEach(),
-                unconstrained_dist,
-                new_dist,
-                form_span_id,
-            ),
-        )
+        if is_callback_interested(callbacks, after_form_event)
+            invoke_callback(
+                callbacks,
+                AfterFormConstraintAppliedEvent(
+                    variable,
+                    context,
+                    FormConstraintCheckEach(),
+                    unconstrained_dist,
+                    new_dist,
+                    form_span_id,
+                ),
+            )
+        end
     end
 
     # process annotations
@@ -236,12 +251,14 @@ function compute_product_of_two_messages(
     new_ann   = post_product_annotations!(context.annotations, left_ann, right_ann, new_dist, left_dist, right_dist)
     result    = Message(new_dist, is_prod_clamped, is_prod_initial, new_ann)
 
-    invoke_callback(
-        context.callbacks,
-        AfterProductOfTwoMessagesEvent(
-            variable, context, left, right, result, new_ann, span_id
-        ),
-    )
+    if is_callback_interested(callbacks, after_product_event)
+        invoke_callback(
+            callbacks,
+            AfterProductOfTwoMessagesEvent(
+                variable, context, left, right, result, new_ann, span_id
+            ),
+        )
+    end
 
     return result
 end
@@ -265,11 +282,18 @@ See also: [`ReactiveMP.compute_product_of_two_messages`](@ref), [`ReactiveMP.Mes
 function compute_product_of_messages(
     variable::AbstractVariable, context::MessageProductContext, messages
 )
-    span_id = generate_span_id(context.callbacks)
-    invoke_callback(
-        context.callbacks,
-        BeforeProductOfMessagesEvent(variable, context, messages, span_id),
+    callbacks = context.callbacks
+    before_product_event = Val(:before_product_of_messages)
+    after_product_event = Val(:after_product_of_messages)
+    span_id = generate_span_id(
+        callbacks, before_product_event, after_product_event
     )
+    if is_callback_interested(callbacks, before_product_event)
+        invoke_callback(
+            callbacks,
+            BeforeProductOfMessagesEvent(variable, context, messages, span_id),
+        )
+    end
 
     result = as_message(
         compute_product_of_messages(
@@ -279,25 +303,37 @@ function compute_product_of_messages(
 
     if context.form_constraint_check_strategy === FormConstraintCheckLast()
         dist = getdata(result)
-        form_span_id = generate_span_id(context.callbacks)
-        invoke_callback(
-            context.callbacks,
-            BeforeFormConstraintAppliedEvent(
-                variable, context, FormConstraintCheckLast(), dist, form_span_id
-            ),
+        before_form_event = Val(:before_form_constraint_applied)
+        after_form_event = Val(:after_form_constraint_applied)
+        form_span_id = generate_span_id(
+            callbacks, before_form_event, after_form_event
         )
+        if is_callback_interested(callbacks, before_form_event)
+            invoke_callback(
+                callbacks,
+                BeforeFormConstraintAppliedEvent(
+                    variable,
+                    context,
+                    FormConstraintCheckLast(),
+                    dist,
+                    form_span_id,
+                ),
+            )
+        end
         constrained_dist = constrain_form(context.form_constraint, dist)
-        invoke_callback(
-            context.callbacks,
-            AfterFormConstraintAppliedEvent(
-                variable,
-                context,
-                FormConstraintCheckLast(),
-                dist,
-                constrained_dist,
-                form_span_id,
-            ),
-        )
+        if is_callback_interested(callbacks, after_form_event)
+            invoke_callback(
+                callbacks,
+                AfterFormConstraintAppliedEvent(
+                    variable,
+                    context,
+                    FormConstraintCheckLast(),
+                    dist,
+                    constrained_dist,
+                    form_span_id,
+                ),
+            )
+        end
         result = Message(
             constrained_dist,
             is_clamped(result),
@@ -306,12 +342,14 @@ function compute_product_of_messages(
         )
     end
 
-    invoke_callback(
-        context.callbacks,
-        AfterProductOfMessagesEvent(
-            variable, context, messages, result, span_id
-        ),
-    )
+    if is_callback_interested(callbacks, after_product_event)
+        invoke_callback(
+            callbacks,
+            AfterProductOfMessagesEvent(
+                variable, context, messages, result, span_id
+            ),
+        )
+    end
 
     return result
 end
@@ -639,11 +677,16 @@ function (mapping::MessageMapping)(messages, marginals)
             __check_all(is_clamped_or_initial, marginals)
         )
 
-    span_id = generate_span_id(mapping.callbacks)
-    invoke_callback(
-        mapping.callbacks,
-        BeforeMessageRuleCallEvent(mapping, messages, marginals, span_id),
-    )
+    callbacks = mapping.callbacks
+    before_rule_event = Val(:before_message_rule_call)
+    after_rule_event = Val(:after_message_rule_call)
+    span_id = generate_span_id(callbacks, before_rule_event, after_rule_event)
+    if is_callback_interested(callbacks, before_rule_event)
+        invoke_callback(
+            callbacks,
+            BeforeMessageRuleCallEvent(mapping, messages, marginals, span_id),
+        )
+    end
 
     annotations = AnnotationDict()
 
@@ -697,12 +740,14 @@ function (mapping::MessageMapping)(messages, marginals)
         end
     end
 
-    invoke_callback(
-        mapping.callbacks,
-        AfterMessageRuleCallEvent(
-            mapping, messages, marginals, result, annotations, span_id
-        ),
-    )
+    if is_callback_interested(callbacks, after_rule_event)
+        invoke_callback(
+            callbacks,
+            AfterMessageRuleCallEvent(
+                mapping, messages, marginals, result, annotations, span_id
+            ),
+        )
+    end
 
     return Message(result, is_message_clamped, is_message_initial, annotations)
 end
