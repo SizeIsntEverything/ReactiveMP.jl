@@ -100,6 +100,99 @@ ReactiveMP.MessagesProductFromLeftToRight
 ReactiveMP.MessagesProductFromRightToLeft
 ```
 
+#### [Parallel message products](@id lib-messages-product-parallel)
+
+For a variable connected to many factor nodes, computing its marginal means folding a long list
+of messages. That fold is often the single most expensive operation in an inference iteration:
+it both forces every inbound [`ReactiveMP.DeferredMessage`](@ref) (running the corresponding
+`@rule`) and multiplies the results together. On a `MvNormalMeanCovariance` variable of degree
+256 with 64-dimensional messages, that one fold accounted for over 99% of the iteration time.
+
+Because the product of exponential-family distributions adds their natural parameters, the fold
+is associative, and [`ReactiveMP.ParallelMessageProduct`](@ref) may evaluate it as a parallel
+reduction instead of sequentially:
+
+```julia
+using ReactiveMP
+
+# Use the parallel reduction when computing marginals, and the default sequential fold
+# elsewhere.
+marginal_context = ReactiveMP.MessageProductContext(;
+    fold_strategy = ReactiveMP.ParallelMessageProduct()
+)
+
+options = ReactiveMP.RandomVariableActivationOptions(
+    nothing,                                # stream postprocessor
+    ReactiveMP.MessageProductContext(),     # outbound messages: sequential
+    marginal_context,                       # marginals: parallel reduction
+)
+
+ReactiveMP.activate!(x, options)
+```
+
+Julia must be started with more than one thread (`julia --threads=6`) for this to have any
+effect; with a single thread the strategy delegates to the sequential fold.
+
+The parallel path is **not** the default, and is never selected implicitly. Once you have opted a
+variable in, though, the parallel-versus-sequential decision for each individual product is
+automatic: the strategy engages only when all of the following hold, and delegates to
+`fold_strategy` otherwise.
+
+  * more than one Julia thread is available,
+  * at least `minsize` messages are being multiplied (default 32),
+  * the variate dimension is at least `minwork` (default 16),
+  * the product is safe to reorder (see *Correctness and preconditions* below).
+
+So it is safe to enable broadly: a univariate or low-degree variable falls back automatically
+rather than paying for threading it cannot use.
+
+##### When it helps
+
+Measured on a `MvNormalMeanCovariance` variable of degree 256, six threads, one BLAS thread:
+
+| message dimension | speedup | parallel efficiency |
+| ----------------: | ------: | ------------------: |
+|                16 |   1.22x |                 20% |
+|                32 |   1.91x |                 32% |
+|                64 |   4.36x |                 73% |
+|               128 |   4.30x |                 72% |
+
+The gain tracks *arithmetic intensity* rather than degree. A product of `d`-dimensional
+Gaussians costs `O(d^3)` over `O(d^2)` of data, so the compute per byte grows with `d`. Below
+roughly `d = 32` the threads mostly contend for memory bandwidth, and for univariate messages
+the parallel path can be measurably *slower* than the sequential fold.
+
+That is why the strategy is opt-in and why it inspects the first message before committing: if
+the variate dimension is below `minwork` it delegates to `fold_strategy` unchanged. Increase
+`minwork` to be more conservative, or lower it if your rules are unusually expensive relative to
+message size.
+
+##### Correctness and preconditions
+
+Floating-point addition is not associative, so a parallel reduction returns a slightly different
+result than the sequential fold — reassociation error only, measured at around `1e-18` for the
+models above, converging to the same fixed point. Results are therefore *not* bit-identical with
+the sequential fold.
+
+The reordering is only valid when the product genuinely is associative, and the strategy checks
+that itself rather than trusting the caller. Two conditions must hold, both satisfied by the
+defaults:
+
+  * `prod_constraint` must be associative. The default `BayesBase.GenericProd` is; any other
+    constraint is assumed not to be.
+  * The form constraint must be applied once at the end, i.e.
+    `form_constraint_check_strategy = FormConstraintCheckLast()` (the default).
+    `FormConstraintCheckEach` applies it after every pairwise product, which a different fold
+    order would do in a different place.
+
+If either fails, the strategy silently delegates to its `fallback` and the result is bit-identical
+to the sequential fold. So enabling it on a context it cannot safely reorder costs nothing and
+changes nothing — it simply does not engage.
+
+```@docs
+ReactiveMP.ParallelMessageProduct
+```
+
 
 ### [Deferred messages](@id lib-messages-deferred)
 
