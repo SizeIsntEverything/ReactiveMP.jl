@@ -150,8 +150,34 @@ __link_getmarginal(l::AbstractVariable) = get_stream_of_marginals(l)
 __link_getmarginal(l::AbstractArray{<:AbstractVariable}) =
     collectLatest(map(get_stream_of_marginals, l))
 
-__apply_link(f::F, args) where {F} = __apply_link(f, getdata.(args))
-__apply_link(f::F, args::NTuple{N, PointMass}) where {F, N} = f(mean.(args)...)
+__apply_link(f::F, args) where {F} = __apply_link_data(f, getdata.(args))
+
+__apply_link_data(f::F, data::NTuple{N, PointMass}) where {F, N} =
+    f(mean.(data)...)
+
+# A linked `DataVariable` must be a deterministic function of *point* values: the
+# transformation is applied to plain numbers, not to distributions. Linking to a
+# `RandomVariable` therefore delivers a full posterior here, which has no meaningful
+# point value to substitute. Previously this produced a bare `MethodError` mentioning
+# only `__apply_link`, which gives no indication of what the user did wrong.
+function __apply_link_data(f::F, data::Tuple) where {F}
+    offenders = join(
+        (
+            "  argument $(i) :: $(typeof(d))" for
+            (i, d) in enumerate(data) if !(d isa PointMass)
+        ),
+        "\n",
+    )
+    error(
+        """
+        Cannot apply the link function `$(f)` to a linked data variable: every linked argument must resolve to a `PointMass`, but the following did not:
+        $(offenders)
+
+        A linked data variable is a deterministic function of observed point values, so its arguments must be constants or other data variables holding observations. Linking to a random variable is not supported, because its marginal is a distribution rather than a point value.
+
+        If you intended to use the random variable's expectation, link to a data variable that you update explicitly with `new_observation!`, or introduce a deterministic node into the model instead.""",
+    )
+end
 
 """
     new_observation!(datavar::DataVariable, data)
@@ -160,11 +186,65 @@ __apply_link(f::F, args::NTuple{N, PointMass}) where {F, N} = f(mean.(args)...)
 Provides a new observation to a [`ReactiveMP.DataVariable`](@ref) (or an array of data variables).
 The `data` is wrapped in a `PointMass` distribution and pushed as a new message.
 Pass `missing` to indicate that the observation is not available.
+
+The value must be a real number, an array of real numbers or a `UniformScaling` — the payloads
+for which `PointMass` defines a `variate_form`, and hence a usable `mean`. Anything else is
+rejected with an informative error. An observation of a different kind, such as text consumed by
+a custom node, has to be wrapped in a `PointMass` explicitly; that method performs no validation.
+See [Non-standard observations](@ref lib-variables-data-nonstandard).
 """
-new_observation!(datavar::DataVariable, data) =
-    new_observation!(datavar, PointMass(data))
+function new_observation!(datavar::DataVariable, data)
+    __assert_valid_observation(datavar, data)
+    return new_observation!(datavar, PointMass(data))
+end
 new_observation!(datavar::DataVariable, data::PointMass) = next!(datavar.messageout, Message(data, false, false))
 new_observation!(datavar::DataVariable, ::Missing)       = next!(datavar.messageout, Message(missing, false, false))
+
+# `PointMass` only defines `variate_form` (and hence usable `mean`/`var`) for these payloads.
+# Wrapping anything else produces a `PointMass` that *constructs* fine but whose `mean` recurses
+# between `Statistics.mean(itr)` and `BayesBase.mean(fn, ::PointMass)` until the stack overflows,
+# which surfaces tens of thousands of frames deep with no hint of the actual mistake (issue #588).
+__assert_valid_observation(
+    ::DataVariable, ::Union{Real, AbstractArray, UniformScaling}
+) = nothing
+
+# A non-numeric payload is not always a mistake. A custom node may dispatch its rules on, say,
+# `PointMass{<:String}` and read the payload back with `getpointmass`, never calling `mean` — for
+# which the explicitly-wrapped `new_observation!(::DataVariable, ::PointMass)` method, deliberately
+# left unvalidated, is the supported route. The error points at it, since being told to pass a real
+# number is unhelpful when the observation genuinely is not one.
+#
+# Distributions are excluded from that hint: `PointMass(Beta(1, 1))` is not what anyone means, so
+# suggesting the wrap there would only route a real mistake around the guard.
+function __observation_hint(::Type{D}, varname) where {D <: Distribution}
+    return """
+    Passing a distribution as data is not supported: data variables hold observed point values, not beliefs. To place a prior on a quantity, make it a random variable in the model instead."""
+end
+
+function __observation_hint(::Type{D}, varname) where {D}
+    return """
+    If the value is *intentionally* not numeric — for example text consumed by a custom node whose rules dispatch on `PointMass{<:$(D)}` — wrap it in a `PointMass` yourself:
+
+        new_observation!($(varname), PointMass(value))
+
+    `new_observation!(::DataVariable, ::PointMass)` performs no validation, so the payload reaches the connected factor nodes untouched. In exchange, such a `PointMass` has no `variate_form`, and therefore no `mean`, `var` or `logpdf`: only rules that dispatch on its concrete type and read the payload with `BayesBase.getpointmass` can consume it. See the "Non-standard observations" section of the ReactiveMP.jl documentation."""
+end
+
+function __assert_valid_observation(datavar::DataVariable, data::D) where {D}
+    label = something(datavar.label, "")
+    named = isempty(string(label)) ? "" : " for `$(label)`"
+    varname = isempty(string(label)) ? "y" : string(label)
+    error(
+        """
+        Invalid observation$(named): `$(D)` cannot be used as observed data.
+
+        Observations must be a real number, an array of real numbers, or a `UniformScaling`. Got a value of type `$(D)`.
+
+        If you meant to indicate that this observation is not available, pass `missing` instead.
+
+        $(__observation_hint(D, varname))""",
+    )
+end
 
 function new_observation!(
     datavars::AbstractArray{<:DataVariable}, data::AbstractArray
